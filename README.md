@@ -372,25 +372,30 @@ NInfer root; they are built from your configured root.
 
 | Runner file | Name | Mode | Wire model id | Highlights |
 | --- | --- | --- | --- | --- |
-| `run-qwen38-262k.bat` | Qwen 3.8 27B 262K | direct | `qwen3.8-27b` | `--profile tuned --prefer spec=mtp`, 262144 ctx, 4096 prefill chunk. Direct mode is deliberate: `run.bat` injects `--vram-headroom-mib 1229`, which this server rejects without `--fit-context`. |
-| `run-qwen36-262k.bat` | Qwen 3.6 35B-A3B 262K | runbat (`qwen36-35b-a3b`) | `qwen3.6-35b-a3b` | 262144 ctx, 163840 fit floor, `mtp`, chunk 4096, concurrency 1. |
-| `run-inkling2-mini.bat` | Inkling 2 Mini (direct) | direct | `Inkling-2-Mini` | 110592 ctx, `dflash2` with draft-model folder, vision on (overlay). |
+| `run-qwen38-262k.bat` | Qwen 3.8 27B 262K | direct | `qwen3.8-27b` | `--profile tuned --prefer spec=mtp`, 262144 ctx, 2048 prefill chunk (MTP tuned values; `run.bat` tuned would pick DFlash2/188,416 on Windows). |
+| `run-qwen36-35b-a3b.bat` | Qwen 3.6 35B-A3B (tuned) | runbat (`qwen36-35b-a3b`) | `qwen3.6-35b-a3b` | Pure tuned (`mtp` only): ×3/262,144 on Linux, ×2/212,992 on Windows, fit floor 32,768. Pinning a context would disable the fit. |
+| `run-inkling2-mini.bat` | Inkling 2 Mini (direct) | direct | `Inkling-2-Mini` | 110592 ctx, `dflash2` with draft-model folder, vision on (overlay). No tuned entry upstream, so flags are explicit (card's V100/3090 serve set). |
 
 The rest of the upstream `download-model` menu is preset too, with the server's
 `--profile tuned` defaults for `run.bat` keys (the server picks lanes, context, KV and
-speculation per model/card) and model-card flags for direct-only models:
+speculation per model/card) and model-card flags for direct-only models. Checked against
+`ashalliants/ninfer-3090` @ `master` (`src/serve/serving_profile.cpp` +
+`tests/test_serving_profile.cpp`): runbat presets pin nothing that would shadow tuned,
+since `NINFER_CONTEXT` disables its fit and neither launcher reads `NINFER_FIT_CONTEXT`.
 
 | Runner file | Name | Mode | Highlights |
 | --- | --- | --- | --- |
-| `run-qwen36-27b.bat` | Qwen3.6-27B (direct) | direct | Server defaults. |
-| `run-qwen38-flash-next.bat` | Qwen3.8-Flash-Next IQ2_XS | runbat (`qwen38-flash-next`) | Preview; pins ~33 GiB of host RAM for experts. |
-| `run-qwen38-flash-next-iq3.bat` | Qwen3.8-Flash-Next UD-IQ3_XXS | runbat (`qwen38-flash-next-iq3`) | Preview, better text, about half the speed, no images. |
-| `run-qwen38-27b-qad.bat` | Qwen3.8-27B NVFP4 QAD | runbat (`qwen38-27b-qad`) | NVIDIA QAD weights: more accurate, slower. |
-| `run-qwen4-35b-a3b-v100.bat` | Qwen4-35B-A3B Q8_0 (V100) | direct | Tesla V100 / Linux only; 1,048,576 ctx, vision, n-gram volume. |
-| `run-qwen4-35b-a3b-q4-k-xl.bat` | Qwen4-35B-A3B UD-Q4_K_XL | direct | 32768 ctx, `int8` KV, `mtp` ×2, partial-RAM residency, n-gram volume. |
-| `run-bonsai2-27b.bat` | Ternary Bonsai 2.5 27B (direct) | direct | Server defaults. |
-| `run-glimmer15.bat` | Muse Glimmer 1.5 30B | runbat (`glimmer15`) | Glimmer 1.5 30B via `run.bat`. |
-| `run-nemochonk.bat` | NemoChonk-Nano-95B-A7B | runbat (`nemochonk`) | Preview, text only, 64 GB RAM, keep on NVMe. |
+| `run-qwen36-27b.bat` | Qwen3.6-27B (direct) | direct | `--profile tuned` (Qwen27B path covers it). |
+| `run-qwen38-flash-next.bat` | Qwen3.8-Flash-Next IQ2_XS | runbat (`qwen38-flash-next`) | Pure tuned; pins ~33 GiB of host RAM for experts. |
+| `run-qwen38-flash-next-iq3.bat` | Qwen3.8-Flash-Next UD-IQ3_XXS | runbat (`qwen38-flash-next-iq3`) | Pure tuned; better text, about half the speed, no images. |
+| `run-qwen38-27b-qad.bat` | Qwen3.8-27B NVFP4 QAD | runbat (`qwen38-27b-qad`) | Pure tuned: NVIDIA QAD weights, more accurate, slower. |
+| `run-qwen4-35b-a3b-v100.bat` | Qwen4-35B-A3B Q8_0 (V100) | direct | `--profile tuned` + 1,048,576 ctx, vision, n-gram volume. Tesla V100 / Linux only. |
+| `run-qwen4-35b-a3b-q4-k-xl.bat` | Qwen4-35B-A3B UD-Q4_K_XL | direct | Card command verbatim: 32768 ctx, `int8` KV, `mtp` ×2, partial-RAM residency, n-gram volume. |
+| `run-qwen4-35b-a3b-iq4-xs.bat` | Qwen4-35B-A3B UD-IQ4_XS | direct | Same as Q4_K_XL, except no `--moe-precast-input` (tuned skips it for IQ4 builds). |
+| `run-bonsai2-27b.bat` | Ternary Bonsai 2.5 27B (direct) | direct | `--profile tuned` (Qwen27B path: dflash2 ×7, rk4v4, vision overlay). |
+| `run-glimmer15.bat` | Muse Glimmer 1.5 30B | runbat (`glimmer15`) | Pure tuned: up to 1,048,576, fit floor 32,768, k8i4 KV. |
+| `run-glimmer15-uncensored.bat` | Muse Glimmer 1.5 30B (uncensored) | runbat (`glimmer15-uncensored`) | Pure tuned; `run.bat` adds the uncensored LoRA adapter. |
+| `run-nemochonk.bat` | NemoChonk-Nano-95B-A7B | runbat (`nemochonk`) | Pure tuned: ×4, 32,768 ctx, text only, keep on NVMe. |
 
 Selecting a default (preset artifact or preset) **locks** the setting fields — runner
 name, launch mode, context, KV, speculation, vision, extra flags, and file name all

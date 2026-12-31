@@ -182,12 +182,13 @@ public static class RunnerTemplate
             // caller's environment cannot leak into run.bat (it passes any defined var).
             void Env(string name, string val) { sb.AppendLine(string.IsNullOrWhiteSpace(val) ? $"set \"{name}=\"" : $"set \"{name}={val}\""); }
             void EnvN(string name, int val) { sb.AppendLine(val > 0 ? $"set \"{name}={val}\"" : $"set \"{name}=\""); }
-            // run.bat defaults NINFER_VRAM_HEADROOM_MIB to 1229 when unset, and
-            // the server fatals on --vram-headroom-mib without --fit-context.
-            // A pinned context therefore needs a fit floor: default it to the
-            // context itself (no shrinking below the requested size) unless the
-            // definition asks for a lower floor. Never exceed --max-context
-            // (the server rejects --fit-context > --max-context).
+            // Unset clears the variable, so a stray NINFER_* in the caller's
+            // environment cannot leak into run.bat (it passes any defined var).
+            // Note: neither run.bat nor run.sh reads NINFER_FIT_CONTEXT — the
+            // fit floor comes from --profile tuned, and only when NINFER_CONTEXT
+            // is unset (a pinned context disables the tuned fit). So a runbat
+            // preset that wants upstream's auto-fit must leave Context unset;
+            // FitContext here only affects direct mode.
             var effectiveFit = d.FitContext > 0 ? d.FitContext : (d.Context > 0 ? d.Context : 0);
             if (d.Context > 0 && effectiveFit > d.Context) effectiveFit = d.Context;
             EnvN("NINFER_CONTEXT", d.Context);
@@ -278,22 +279,30 @@ public static class Presets
     public static List<RunnerDefinition> All(string root) => new()
     {
         new RunnerDefinition {
-            // Direct mode on purpose: run.bat always injects --vram-headroom-mib 1229, which
-            // this server rejects without --fit-context. --profile tuned + --prefer is the validated form.
+            // Direct mode on purpose: --profile tuned + --prefer spec=mtp is the
+            // validated form. run.bat tuned would pick DFlash2 on Windows
+            // (188,416 ctx, chunk 4096); MTP tuned is 262,144 on both
+            // platforms with chunk 2048 (src/serve/serving_profile.cpp,
+            // tests/test_serving_profile.cpp).
             Name = "Qwen 3.8 27B 262K", Mode = "direct", ModelKey = "qwen38-27b",
             ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b.ninfer"),
             ServerModelId = "qwen3.8-27b", DirectProfile = "tuned",
             DownloadName = "qwen38-27b",
             ExtraFlags = "--prefer spec=mtp",
-            Context = 262144, PrefillChunk = 4096,
+            Context = 262144, PrefillChunk = 2048,
             SuggestedFileName = "run-qwen38-262k.bat",
         },
         new RunnerDefinition {
-            Name = "Qwen 3.6 35B-A3B 262K", Mode = "runbat", ModelKey = "qwen36-35b-a3b",
+            // Pure tuned: no Context/FitContext/Concurrency, because
+            // NINFER_CONTEXT disables tuned's fit (floor 32,768) and
+            // NINFER_FIT_CONTEXT is not read by either launcher. Tuned picks
+            // mtp ×3 / 262,144 on Linux, mtp ×2 / 212,992 on Windows,
+            // chunk 4096, rk4v4 KV, vision overlay, host cache 8192.
+            Name = "Qwen 3.6 35B-A3B (tuned)", Mode = "runbat", ModelKey = "qwen36-35b-a3b",
             ArtifactPath = Path.Combine(root, "models", "qwen3_6_35b_a3b.ninfer"),
-            Context = 262144, FitContext = 163840, Spec = "mtp", PrefillChunk = 4096, Concurrency = 1,
+            Spec = "mtp",
             DownloadName = "qwen36-35b-a3b",
-            SuggestedFileName = "run-qwen36-262k.bat",
+            SuggestedFileName = "run-qwen36-35b-a3b.bat",
         },
         new RunnerDefinition {
             Name = "Inkling 2 Mini (direct)", Mode = "direct", DownloadName = "inkling2-mini",
@@ -310,9 +319,11 @@ public static class Presets
         // are all chosen per model/card by ninfer-serve); direct-only models
         // carry the flags from their model card / download-model.bat.
         new RunnerDefinition {
+            // Tuned applies: serving_profile's Qwen27B path covers Qwen3.6-27B
+            // too (mtp/dflash2 by artifact, rk4v4, vision overlay, host 8192).
             Name = "Qwen3.6-27B (direct)", Mode = "direct", DownloadName = "qwen36-27b",
             ArtifactPath = Path.Combine(root, "models", "qwen3_6_27b.ninfer"),
-            ServerModelId = "qwen3.6-27b",
+            ServerModelId = "qwen3.6-27b", DirectProfile = "tuned",
             SuggestedFileName = "run-qwen36-27b.bat",
         },
         new RunnerDefinition {
@@ -328,16 +339,24 @@ public static class Presets
             SuggestedFileName = "run-qwen38-flash-next-iq3.bat",
         },
         new RunnerDefinition {
+            // Pure tuned (NVFP4 path: mtp ×2, 262,144, chunk 2048, rk4v4,
+            // no hot-embedding-rows). No pinned Context: that would disable
+            // tuned's fit (floor 32,768) for no gain — its ceiling is 262,144
+            // on both platforms anyway.
             Name = "Qwen3.8-27B NVFP4 QAD", Mode = "runbat", ModelKey = "qwen38-27b-qad",
             ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b_nvfp4_qad.ninfer"),
             DownloadName = "qwen38-27b-qad",
-            Context = 262144, FitContext = 262144,
             SuggestedFileName = "run-qwen38-27b-qad.bat",
         },
         new RunnerDefinition {
+            // --profile tuned fills the rest (large-experts path: kv int8,
+            // chunk 1024, dflash2 ×7 if the drafter sits beside the model,
+            // else mtp ×3, staged rounds, reasoning-loop conclude, sampling).
+            // Context/vision/ngram-volume are kept explicit, as run-v100.sh
+            // passes them too; tuned still finds the same n-gram volume.
             Name = "Qwen4-35B-A3B Q8_0 (V100)", Mode = "direct", DownloadName = "qwen4-35b-a3b",
             ArtifactPath = Path.Combine(root, "models", "qwen4_35b_a3b_q8_0_vision.ninfer"),
-            ServerModelId = "qwen4-35b-a3b",
+            ServerModelId = "qwen4-35b-a3b", DirectProfile = "tuned",
             Context = 1048576, HostContextMib = 32768, Vision = "on",
             ExtraFlags = $"--ngram-volume \"{Path.Combine(root, "models", "qwen4_35b_a3b_q8_0.ngram")}\"",
             SuggestedFileName = "run-qwen4-35b-a3b-v100.bat",
@@ -352,22 +371,46 @@ public static class Presets
                          $"--ngram-volume \"{Path.Combine(root, "models", "qwen4-35b-a3b-ud-q4_k_xl-mtp.ninfer.ngram")}\"",
             SuggestedFileName = "run-qwen4-35b-a3b-q4-k-xl.bat",
         },
+        // Same card command as UD-Q4_K_XL, except no --moe-precast-input
+        // (tuned skips it for iq4_experts builds; the card says so too).
         new RunnerDefinition {
+            Name = "Qwen4-35B-A3B UD-IQ4_XS", Mode = "direct", DownloadName = "qwen4-35b-a3b-iq4-xs",
+            ArtifactPath = Path.Combine(root, "models", "qwen4-35b-a3b-ud-iq4_xs-mtp.ninfer"),
+            ServerModelId = "qwen4-35b-a3b-iq4-xs",
+            Context = 32768, KvCapacity = 32768, KvDtype = "int8", Spec = "mtp", DraftTokens = 2,
+            PrefillChunk = 1024, Concurrency = 1,
+            ExtraFlags = "--partial-ram-residency --mtp-joint-acceptance --gdn-async-commit --shared-expert-stream --gdn-head-map --prefill-cpu-share 0.4 " +
+                         $"--ngram-volume \"{Path.Combine(root, "models", "qwen4-35b-a3b-ud-iq4_xs-mtp.ninfer.ngram")}\"",
+            SuggestedFileName = "run-qwen4-35b-a3b-iq4-xs.bat",
+        },
+        new RunnerDefinition {
+            // Tuned applies: the artifact is Qwen3_5ForCausalLM with text,
+            // vision, mtp and dflash2, so the Qwen27B path picks dflash2 ×7,
+            // rk4v4, chunk 4096 (188,416 ceiling on Windows, 262,144 on
+            // Linux), vision overlay and host cache 8192 — the card's
+            // fastest 3090 serve. A bare launch had none of that.
             Name = "Ternary Bonsai 2.5 27B (direct)", Mode = "direct", DownloadName = "bonsai2-27b",
             ArtifactPath = Path.Combine(root, "models", "bonsai2_5_27b.ninfer"),
-            ServerModelId = "bonsai2-27b",
+            ServerModelId = "bonsai2-27b", DirectProfile = "tuned",
             SuggestedFileName = "run-bonsai2-27b.bat",
         },
         new RunnerDefinition {
+            // Pure tuned: ceiling 1,048,576, fit floor 32,768, k8i4 KV,
+            // dflash2 15/7 + n-gram copies at one lane, vram-headroom 1024,
+            // vision overlay. Pinning Context (the old 52,224) disables
+            // tuned's fit entirely, so leave it unset.
             Name = "Muse Glimmer 1.5 30B", Mode = "runbat", ModelKey = "glimmer15",
             ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
             DownloadName = "glimmer15",
-            // Default to the tuned/auto-fit context (52k). FitContext is set so
-            // run.bat's default --vram-headroom-mib (1229) has a valid
-            // --fit-context to pair with (the server rejects vram-headroom-mib
-            // without --fit-context).
-            Context = 52224, FitContext = 52224,
             SuggestedFileName = "run-glimmer15.bat",
+        },
+        new RunnerDefinition {
+            // Same artifact as glimmer15; run.bat adds the uncensored LoRA
+            // adapter beside the model (download-model glimmer15-uncensored).
+            Name = "Muse Glimmer 1.5 30B (uncensored)", Mode = "runbat", ModelKey = "glimmer15-uncensored",
+            ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
+            DownloadName = "glimmer15-uncensored",
+            SuggestedFileName = "run-glimmer15-uncensored.bat",
         },
         new RunnerDefinition {
             Name = "NemoChonk-Nano-95B-A7B", Mode = "runbat", ModelKey = "nemochonk",
@@ -448,8 +491,8 @@ public static class Presets
             }
             else if (RunnerTemplate.TryImport(bat) is not { } existing || LaunchFieldsDiffer(existing, preset))
             {
-                // Stale copy from before a preset changed (e.g. Glimmer's
-                // context was 0, so the server fell back to 52224). Regenerate
+                // Stale copy from before a preset changed (e.g. a pinned
+                // context that now defers to tuned's auto-fit). Regenerate
                 // so the next spawn actually picks up the current preset.
                 File.WriteAllText(bat, RunnerTemplate.Generate(preset, root));
                 made.Add(bat);

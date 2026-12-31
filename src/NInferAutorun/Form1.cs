@@ -46,6 +46,7 @@ public sealed class MainForm : Form
     private TextBox _extraFlagsTxt = null!, _extraEnvTxt = null!, _runnerNameTxt = null!;
     private TextBox _studioSaveTxt = null!, _fileNameTxt = null!, _aliasTxt = null!;
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
+    private Button _saveRunnerBtn = null!, _deletePresetBtn = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
     // .bat the Studio form was loaded from (saved custom preset or Import .bat);
@@ -119,7 +120,7 @@ public sealed class MainForm : Form
     private string _dashLoadedFor = "";
 
     private static readonly string[] RunBatKeys =
-        { "qwen38-27b", "qwen38-27b-qad", "qwen36-35b-a3b", "qwen38-flash-next", "qwen38-flash-next-iq3", "glimmer15", "nemochonk", "qwen4-35b-a3b" };
+        { "qwen38-27b", "qwen38-27b-qad", "qwen36-35b-a3b", "qwen38-flash-next", "qwen38-flash-next-iq3", "glimmer15", "glimmer15-uncensored", "nemochonk", "qwen4-35b-a3b" };
     private static readonly string[] CtxPresets =
         { "32768", "65536", "72704", "110592", "134144", "163840", "188416", "196608", "201728", "262144" };
 
@@ -442,8 +443,10 @@ public sealed class MainForm : Form
         _addToModelsChk = new CheckBox { Text = "Add to Autorun model table", AutoSize = true, Checked = true };
         studioBtns.Controls.Add(Btn("Test (bench)", (_, _) => TestRunner(), 110));
         studioBtns.Controls.Add(Btn("Validate (--print-settings)", (_, _) => ValidateRunner(), 210));
-        studioBtns.Controls.Add(Btn("Save runner", (_, _) => SaveRunnerFromStudio(), 120));
-        studioBtns.Controls.Add(Btn("Delete preset", (_, _) => DeletePresetFromStudio(), 110));
+        _saveRunnerBtn = Btn("Save runner", (_, _) => SaveRunnerFromStudio(), 120);
+        studioBtns.Controls.Add(_saveRunnerBtn);
+        _deletePresetBtn = Btn("Delete preset", (_, _) => DeletePresetFromStudio(), 110);
+        studioBtns.Controls.Add(_deletePresetBtn);
         studioBtns.Controls.Add(Btn("Import .bat…", (_, _) => ImportBat(), 120));
         studioBtns.Controls.Add(_shortcutChk);
         studioBtns.Controls.Add(_addToModelsChk);
@@ -2015,9 +2018,21 @@ public sealed class MainForm : Form
 
     /// <summary>Lock (default preset applied) or unlock (custom) the setting fields.
     /// Row 0 (artifact selector) and row 15 (save folder) stay usable; the preset
-    /// combo stays usable so presets sharing one artifact can be switched.</summary>
+    /// combo stays usable so presets sharing one artifact can be switched. A
+    /// built-in default is fixed, so Save runner and Delete preset are disabled
+    /// too — only custom presets can be saved (updated) or deleted.</summary>
     private void SetStudioLocked(bool locked)
     {
+        if (_saveRunnerBtn != null)
+        {
+            _saveRunnerBtn.Enabled = !locked;
+            _deletePresetBtn.Enabled = !locked;
+            if (locked)
+            {
+                _tip.SetToolTip(_saveRunnerBtn, "Built-in default preset — pick a custom preset or change the runner name first.");
+                _tip.SetToolTip(_deletePresetBtn, "Built-in default presets cannot be deleted.");
+            }
+        }
         if (_studioForm == null) return;
         foreach (Control c in _studioForm.Controls)
         {
