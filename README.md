@@ -290,12 +290,21 @@ VRAM headroom (`-1` = unset), vision (`auto`/`on`/`off`), vision residency
 (`overlay`/`resident`), draft-model folder, extra serve flags (direct mode, appended
 verbatim), and extra `KEY=VALUE` env lines (runbat mode).
 
-**Save runner** writes the `.bat`, optionally creates a desktop shortcut (same icon
-as the app), and optionally adds/updates the model-table row
-(`wire id = server model-id if set, else the preset/run.bat key mapping`).
+The Studio is a guided 3-step flow: **1)** pick a model artifact (repo defaults first,
+with on-demand download), **2)** start from a preset (auto-applied for a preset artifact,
+or chosen from the preset list), **3)** tweak the settings, then Test/Validate/Save.
+
+**Test (bench)** runs the NInfer install's `ninfer_bench.exe` against the current
+artifact/settings — pp512 + tg128, one repetition — mapping context, prefill chunk, KV
+dtype, spec/draft tokens (mtp/dflash/dflash2) and concurrency onto bench flags, and shows
+the full table output plus elapsed time in the Test/validation/output pane. It requires
+`ninfer_bench.exe` in the NInfer root and the artifact to be downloaded first.
 **Validate (--print-settings)** writes a temporary copy, runs it with
 `NINFER_PRINT_SETTINGS=on` (no server start, no port stopping), and shows the
 resolved settings output — handy for catching flag errors before saving.
+**Save runner** writes the `.bat`, optionally creates a desktop shortcut (same icon
+as the app), and optionally adds/updates the model-table row
+(`wire id = server model-id if set, else the preset/run.bat key mapping`).
 
 ## Built-in presets
 

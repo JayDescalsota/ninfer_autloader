@@ -42,6 +42,7 @@ public sealed class MainForm : Form
     private readonly List<string> _artifactPaths = new(); // full paths parallel to _artifactCombo's file-name display items
     private bool _studioReady; // suppress download prompts while the Studio UI is being built
     private bool _downloadingModel;
+    private bool _testingRunner;
     private string _downloadPromptedFor = ""; // artifact path already prompted for (avoid repeats)
 
     // Connectors tab controls
@@ -270,15 +271,23 @@ public sealed class MainForm : Form
             Cell(Lbl(label1), row, 0); Cell(c1, row, 1);
             Cell(Lbl(label2), row, 2); Cell(c2, row, 3);
         }
-        Pair(0, "Preset:", _presetCombo, "Runner name:", _runnerNameTxt);
-        Cell(Lbl("Model artifact:"), 1, 0);
+        // Guided flow: 1) pick a model artifact (repo defaults listed first),
+        // 2) start from a preset (auto-applied when a preset artifact is picked),
+        // 3) tweak settings, then Test / Validate / Save below.
+        Cell(Lbl("1. Model artifact:"), 0, 0);
         Cell(BrowsePanel(_artifactCombo, (_, _) =>
         {
             using var d = new OpenFileDialog { Filter = "NInfer models (*.ninfer)|*.ninfer;*.gguf" };
-            if (d.ShowDialog() == DialogResult.OK) { _artifactTxt.Text = d.FileName; UpdatePreview(); }
-        }), 1, 1);
-        Cell(Lbl("Artifact path:"), 1, 2); Cell(_artifactTxt, 1, 3);
-        Pair(2, "Launch mode:", _modeCombo, "Profile:", _profileCombo);
+            if (d.ShowDialog() == DialogResult.OK)
+            {
+                _artifactTxt.Text = d.FileName;
+                var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
+                if (preset != null) ApplyDefinition(preset); else UpdatePreview();
+            }
+        }), 0, 1);
+        Cell(Lbl("1. Artifact path:"), 0, 2); Cell(_artifactTxt, 0, 3);
+        Pair(1, "2. Start from preset:", _presetCombo, "Runner name:", _runnerNameTxt);
+        Pair(2, "3. Launch mode:", _modeCombo, "Profile:", _profileCombo);
         Pair(3, "Via run.bat: model key", _modelKeyCombo, "Server model-id:", _serverIdTxt);
         Pair(4, "Host:", _hostCombo, "Standalone port:", _standalonePortNum);
         Pair(5, "Context tokens:", _ctxCombo, "Fit floor (0=off):", _fitCombo);
@@ -309,15 +318,16 @@ public sealed class MainForm : Form
         var studioBtns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         _shortcutChk = new CheckBox { Text = "Create desktop shortcut", AutoSize = true, Checked = true };
         _addToModelsChk = new CheckBox { Text = "Add to Autorun model table", AutoSize = true, Checked = true };
+        studioBtns.Controls.Add(Btn("Test (bench)", (_, _) => TestRunner(), 110));
+        studioBtns.Controls.Add(Btn("Validate (--print-settings)", (_, _) => ValidateRunner(), 210));
         studioBtns.Controls.Add(Btn("Save runner", (_, _) => SaveRunnerFromStudio(), 120));
         studioBtns.Controls.Add(Btn("Import .bat…", (_, _) => ImportBat(), 120));
-        studioBtns.Controls.Add(Btn("Validate (--print-settings)", (_, _) => ValidateRunner(), 210));
         studioBtns.Controls.Add(_shortcutChk);
         studioBtns.Controls.Add(_addToModelsChk);
         layout.Controls.Add(studioBtns, 0, 1);
         layout.SetColumnSpan(studioBtns, 2);
 
-        var resultPanel = new GroupBox { Text = "Validation / output", Dock = DockStyle.Fill };
+        var resultPanel = new GroupBox { Text = "Test / validation / output", Dock = DockStyle.Fill };
         _studioResultTxt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9) };
         resultPanel.Controls.Add(_studioResultTxt);
         layout.Controls.Add(resultPanel, 0, 2);
@@ -1354,6 +1364,79 @@ public sealed class MainForm : Form
             catch (Exception ex) { output = "Validation failed: " + ex.Message; }
             try { File.Delete(tmp); } catch { }
             if (IsHandleCreated) BeginInvoke(() => _studioResultTxt.Text = output);
+        });
+    }
+
+    /// <summary>Benchmarks the current settings with the install's ninfer_bench.exe (pp512 + tg128) and shows the results.</summary>
+    private void TestRunner()
+    {
+        if (_testingRunner) return;
+        var def = ReadDefinitionFromUi();
+        var root = ReadSettingsRoot();
+        if (string.IsNullOrWhiteSpace(def.ArtifactPath))
+        { MessageBox.Show("Pick a model artifact first (step 1).", "Runner Studio"); return; }
+        if (!File.Exists(def.ArtifactPath))
+        {
+            MaybePromptDownloadModel(def.ArtifactPath);
+            if (!File.Exists(def.ArtifactPath))
+            { MessageBox.Show("The artifact is not downloaded yet. Download it first (step 1), then Test again.", "Runner Studio"); return; }
+        }
+        var bench = Path.Combine(root, "ninfer_bench.exe");
+        if (!File.Exists(bench))
+        {
+            _studioResultTxt.Text = $"ninfer_bench.exe not found in {root}.\r\nUpdate NInfer (Settings -> Download NInfer) to get the benchmark tool.";
+            Log($"Test skipped: {bench} missing.");
+            return;
+        }
+
+        // Map Studio settings to ninfer_bench flags; only pass values the bench supports.
+        var args = new List<string> { "--weights", $"\"{def.ArtifactPath}\"", "-pg", "'512,128'", "-r", "1", "--warmup", "0" };
+        if (def.Context > 0) args.Add($"--max-ctx {def.Context}");
+        if (def.PrefillChunk > 0) args.Add($"--prefill-chunk {def.PrefillChunk}");
+        if (new[] { "bf16", "int8", "fp8", "nvfp4", "k8v4", "k8i4" }.Contains(def.KvDtype, StringComparer.OrdinalIgnoreCase))
+            args.Add($"--kv-dtype {def.KvDtype}");
+        if (new[] { "mtp", "dflash", "dflash2" }.Contains(def.Spec, StringComparer.OrdinalIgnoreCase) && def.DraftTokens > 0)
+            args.Add($"--spec {def.Spec} --draft-tokens {def.DraftTokens} --lm-head-draft");
+        else if (!string.IsNullOrWhiteSpace(def.Spec) && !string.Equals(def.Spec, "none", StringComparison.OrdinalIgnoreCase))
+            args.Add("--spec none");
+        if (def.Concurrency is > 0 and <= 8) args.Add($"--concurrency {def.Concurrency}");
+
+        _testingRunner = true;
+        _studioResultTxt.Text = $"Testing '{def.Name}' with ninfer_bench (pp512 + tg128, 1 repetition)...\r\nCommand: ninfer_bench.exe {string.Join(" ", args)}\r\n\r\n";
+        Log($"Testing '{def.Name}' via ninfer_bench ...");
+        var sw = Stopwatch.StartNew();
+        Task.Run(() =>
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = bench,
+                    Arguments = string.Join(" ", args),
+                    WorkingDirectory = root,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using var p = Process.Start(psi);
+                p!.OutputDataReceived += (_, e) => { if (e.Data != null) AppendStudioResult(e.Data); };
+                p.ErrorDataReceived += (_, e) => { if (e.Data != null) AppendStudioResult(e.Data); };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                if (!p.WaitForExit(600000)) { try { p.Kill(entireProcessTree: true); } catch { } AppendStudioResult("\n[test timed out after 10 min]"); }
+                else
+                {
+                    AppendStudioResult($"\n--- finished in {sw.Elapsed:hh\\:mm\\:ss} (exit code {p.ExitCode}) ---");
+                    Log($"Test '{def.Name}' finished in {sw.Elapsed:hh\\:mm\\:ss} (exit code {p.ExitCode}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendStudioResult($"Test failed: {ex.Message}");
+                Log($"Test '{def.Name}' failed: {ex.Message}");
+            }
+            finally { _testingRunner = false; }
         });
     }
 
