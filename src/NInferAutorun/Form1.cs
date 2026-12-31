@@ -96,7 +96,7 @@ public sealed class MainForm : Form
     private string _dashLoadedFor = "";
 
     private static readonly string[] RunBatKeys =
-        { "qwen38-27b", "qwen38-27b-qad", "qwen36-35b-a3b", "qwen38-flash-next", "qwen38-flash-next-iq3", "glimmer15", "glimmer15-uncensored", "nemochonk", "qwen4-35b-a3b" };
+        { "qwen38-27b", "qwen38-27b-qad", "qwen36-35b-a3b", "qwen38-flash-next", "qwen38-flash-next-iq3", "glimmer15", "nemochonk", "qwen4-35b-a3b" };
     private static readonly string[] CtxPresets =
         { "32768", "65536", "72704", "110592", "134144", "163840", "188416", "196608", "201728", "262144" };
 
@@ -472,8 +472,7 @@ public sealed class MainForm : Form
             _lastArtifactIdx = selIdx;
             _artifactTxt.Text = _artifactPaths[selIdx]!;
             _tip.SetToolTip(_artifactCombo, _artifactTxt.Text);
-            // Auto-apply a matching preset by artifact file name (defaults first:
-            // e.g. glimmer15-vision.ninfer is the censored default, not the XXX variants).
+            // Auto-apply a matching preset by artifact file name.
             var fn = Path.GetFileName(_artifactTxt.Text);
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase))
                       ?? Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
@@ -543,33 +542,23 @@ public sealed class MainForm : Form
         catch { }
     }
 
-    /// <summary>Definition-aware prompt: a jailbreak (LoRA) preset also needs its
-    /// adapter folder, even when the default artifact itself is already present.
-    /// download-model.bat glimmer15-uncensored fetches model + 8 MB LoRA, so it
-    /// doubles as the "adapter only" fetch when the model is kept.</summary>
+    /// <summary>If a preset's artifact is missing locally, offer to download it via download-model.bat.</summary>
     private void MaybePromptDownloadModel(RunnerDefinition d)
     {
-        if (!_studioReady || _downloadingModel || string.IsNullOrWhiteSpace(d.DownloadName)) return;
-        var artifactMissing = !File.Exists(d.ArtifactPath);
-        var loraMissing = !string.IsNullOrWhiteSpace(d.LoraFolder)
-            && !File.Exists(Path.Combine(d.LoraFolder, "adapter_model.safetensors"));
-        if (!artifactMissing && !loraMissing) return;
-        var key = d.DownloadName + "|" + d.ArtifactPath + "|" + (loraMissing ? "lora" : "");
+        if (!_studioReady || _downloadingModel || string.IsNullOrWhiteSpace(d.DownloadName) || File.Exists(d.ArtifactPath)) return;
+        var key = d.DownloadName + "|" + d.ArtifactPath;
         if (string.Equals(_downloadPromptedFor, key, StringComparison.OrdinalIgnoreCase)) return;
         _downloadPromptedFor = key;
         var root = ReadSettingsRoot();
         var script = new[] { Path.Combine(root, "download-model.bat"), Path.Combine(root, "scripts", "download-model.bat") }.FirstOrDefault(File.Exists);
         if (script == null)
         {
-            Log($"Missing for '{d.Name}', and no download-model.bat found under {root} (update NInfer to restore it): {d.ArtifactPath}");
+            Log($"Model not downloaded, and no download-model.bat found under {root} (update NInfer to restore it): {d.ArtifactPath}");
             return;
         }
-        var what = loraMissing && !artifactMissing
-            ? $"The jailbreak LoRA for '{d.Name}' is not downloaded yet:\n{d.LoraFolder}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nOnly the 8 MB adapter is fetched; the default model is kept."
-            : loraMissing
-            ? $"This model and its jailbreak LoRA are not downloaded yet:\n{Path.GetFileName(d.ArtifactPath)}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nThis fetches the default model (roughly 18-30 GB) plus the 8 MB LoRA adapter and can take a while."
-            : $"This model is not downloaded yet:\n{Path.GetFileName(d.ArtifactPath)}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nThis is a large download (roughly 18-30 GB) and can take a while.";
-        if (MessageBox.Show(this, what, "Download model", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        if (MessageBox.Show(this,
+                $"This model is not downloaded yet:\n{Path.GetFileName(d.ArtifactPath)}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nThis is a large download (roughly 18-30 GB) and can take a while.",
+                "Download model", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         _ = DownloadModelAsync(root, script, d.DownloadName, d.ArtifactPath);
     }

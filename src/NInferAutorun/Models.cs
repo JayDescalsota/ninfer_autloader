@@ -93,10 +93,7 @@ public sealed class RunnerDefinition
     public string ExtraFlags { get; set; } = "";   // direct mode, verbatim tail
     public List<string> ExtraEnv { get; set; } = new(); // runbat mode, KEY=VALUE lines
     public string SuggestedFileName { get; set; } = "";
-    public bool Custom { get; set; } // true = separate user artifact (e.g. Qwen4 uncensored conversion), editable; false = upstream default, locked
-    public string LoraFolder { get; set; } = ""; // PEFT LoRA folder (e.g. glimmer15-uncensored-lora). Non-empty: still a
-                                                 // default artifact, just jailbroken by this LoRA — locked like a default;
-                                                 // run.bat <ModelKey> attaches it (--default-lora).
+    public bool Custom { get; set; } // true = separate user artifact (a local conversion), editable; false = upstream default, locked
 }
 
 public static class RunnerTemplate
@@ -324,47 +321,6 @@ public static class Presets
             ArtifactPath = Path.Combine(root, "models", "nemochonk-mxfp4.ninfer"),
             DownloadName = "nemochonk",
             SuggestedFileName = "run-nemochonk.bat",
-        },
-        // Glimmer XXX: still the default glimmer15-vision.ninfer — just jailbroken
-        // by the 8 MB rank-1 LoRA in glimmer15-uncensored-lora, which run.bat
-        // glimmer15-uncensored attaches as the default LoRA. Defaults (locked);
-        // switch between censored / 72K / 202K from the preset selector.
-        // Qwen4 XXX below is the exception: a separate baked-in uncensored
-        // conversion (Yand420 fine-tune), so it is Custom and editable.
-        new RunnerDefinition {
-            Name = "Glimmer 1.5 XXX 72K", Mode = "runbat", ModelKey = "glimmer15-uncensored",
-            ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
-            LoraFolder = Path.Combine(root, "models", "glimmer15-uncensored-lora"),
-            ServerModelId = "Muse-Glimmer-1.5-30B-Uncensored-72K-NInfer-3090",
-            Host = "127.0.0.1", Context = 72704, FitContext = 32768, KvDtype = "k8i4",
-            Vision = "on", VisionResidency = "overlay",
-            DownloadName = "glimmer15-uncensored",
-            SuggestedFileName = "run-glimmer-72k.bat",
-        },
-        new RunnerDefinition {
-            Name = "Glimmer 1.5 XXX 202K", Mode = "runbat", ModelKey = "glimmer15-uncensored",
-            ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
-            LoraFolder = Path.Combine(root, "models", "glimmer15-uncensored-lora"),
-            ServerModelId = "Muse-Glimmer-1.5-30B-Uncensored-202K-NInfer-3090",
-            Host = "127.0.0.1", Context = 201728, FitContext = 134144, KvDtype = "k8i4",
-            Spec = "dflash2", PrefillChunk = 2048, VramHeadroomMib = 0,
-            Vision = "on", VisionResidency = "overlay",
-            ExtraEnv = new() { "NINFER_DRAFT_TOKENS=" },
-            DownloadName = "glimmer15-uncensored",
-            SuggestedFileName = "run-glimmer-202k.bat",
-        },
-        new RunnerDefinition {
-            Name = "Qwen4 XXX 256K (direct)", Mode = "direct", Custom = true,
-            ArtifactPath = Path.Combine(root, "models", "qwen4-35b-a3b-uncensored-ud-iq4xs-vision.ninfer"),
-            ServerModelId = "Qwen4-35B-A3B-Uncensored-UD-IQ4_XS",
-            Context = 262144, KvCapacity = 262144, KvDtype = "int8", Spec = "mtp", DraftTokens = 2,
-            PrefillChunk = 4096, Concurrency = 1, HostContextMib = 12288, VramHeadroomMib = 1229,
-            Vision = "on",
-            ExtraFlags = $"--ngram-volume \"{Path.Combine(root, "models", "qwen4-35b-a3b-ud-iq4_xs-mtp.ninfer.ngram")}\" " +
-                         "--partial-ram-residency --mtp-joint-acceptance --gdn-async-commit --shared-expert-stream --gdn-head-map " +
-                         "--prefill-cpu-share 0.4 --max-pending-requests 16 --pending-timeout-ms 600000 --ngram-ram-mib auto " +
-                         $"--context-store \"{Path.Combine(root, "ctx-store-qwen4-uncensored-256k")}\" --context-store-max-gib 32",
-            SuggestedFileName = "run-qwen4-256k.bat",
         },
     };
 

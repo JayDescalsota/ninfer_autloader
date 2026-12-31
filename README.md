@@ -283,12 +283,7 @@ Selecting a preset whose artifact is missing prompts to download it via the NInf
 install's `download-model.bat <name>` (large: roughly 18-30 GB); progress and output
 appear in the Studio's Validation/output pane and the app log. If
 `download-model.bat` is missing, update NInfer from Settings to restore it.
-The Glimmer XXX presets are the default `glimmer15-vision.ninfer` jailbroken by an
-8 MB LoRA (`models\glimmer15-uncensored-lora`, attached by `run.bat
-glimmer15-uncensored` as the default LoRA), so they also prompt for the adapter
-when only the adapter is missing — `download-model.bat glimmer15-uncensored`
-fetches model + adapter, keeping the model if it is already present.
-in direct mode this becomes `--profile`), `run.bat` model key, server model-id
+In direct mode this becomes `--profile`), `run.bat` model key, server model-id
 (`--model-id` / `NINFER_MODEL_ID`), host, standalone port, context tokens, fit
 floor (`0` = off), direct-mode KV capacity (`0` = same as context), KV dtype
 (blank = auto; e.g. `rk4v4`, `k8i4`, `int8`, `bf16`), speculation (blank = auto;
@@ -350,9 +345,6 @@ NInfer root; they are built from your configured root.
 | --- | --- | --- | --- | --- |
 | `run-qwen38-262k.bat` | Qwen 3.8 27B 262K | direct | `qwen3.8-27b` | `--profile tuned --prefer spec=mtp`, 262144 ctx, 4096 prefill chunk. Direct mode is deliberate: `run.bat` injects `--vram-headroom-mib 1229`, which this server rejects without `--fit-context`. |
 | `run-qwen36-262k.bat` | Qwen 3.6 35B-A3B 262K | runbat (`qwen36-35b-a3b`) | `qwen3.6-35b-a3b` | 262144 ctx, 163840 fit floor, `mtp`, chunk 4096, concurrency 1. |
-| `run-glimmer-72k.bat` | Glimmer 1.5 XXX 72K | runbat (`glimmer15-uncensored`) | `Muse-Glimmer-1.5-30B-Uncensored-72K-NInfer-3090` | Default `glimmer15-vision.ninfer` + 8 MB LoRA jailbreak (still a default, locked); 72704 ctx, `k8i4` KV, vision on (overlay), loopback host. |
-| `run-glimmer-202k.bat` | Glimmer 1.5 XXX 202K | runbat (`glimmer15-uncensored`) | `Muse-Glimmer-1.5-30B-Uncensored-202K-NInfer-3090` | Default `glimmer15-vision.ninfer` + 8 MB LoRA jailbreak (still a default, locked); 201728 ctx, `k8i4`, `dflash2`, VRAM headroom 0, vision on (overlay). |
-| `run-qwen4-256k.bat` | Qwen4 XXX 256K (direct) | direct | `Qwen4-35B-A3B-Uncensored-UD-IQ4_XS` | Custom (editable): separate baked-in uncensored conversion, not a LoRA; 262144 ctx, `int8` KV, `mtp` (2 draft tokens), ngram volume, partial-RAM residency, context store, etc. via extra flags. |
 | `run-inkling2-mini.bat` | Inkling 2 Mini (direct) | direct | `Inkling-2-Mini` | 110592 ctx, `dflash2` with draft-model folder, vision on (overlay). |
 
 The rest of the upstream `download-model` menu is preset too, with the server's
@@ -368,17 +360,15 @@ speculation per model/card) and model-card flags for direct-only models:
 | `run-qwen4-35b-a3b-v100.bat` | Qwen4-35B-A3B Q8_0 (V100) | direct | Tesla V100 / Linux only; 1,048,576 ctx, vision, n-gram volume. |
 | `run-qwen4-35b-a3b-q4-k-xl.bat` | Qwen4-35B-A3B UD-Q4_K_XL | direct | 32768 ctx, `int8` KV, `mtp` ×2, partial-RAM residency, n-gram volume. |
 | `run-bonsai2-27b.bat` | Ternary Bonsai 2.5 27B (direct) | direct | Server defaults. |
-| `run-glimmer15.bat` | Muse Glimmer 1.5 30B | runbat (`glimmer15`) | Plain (non-uncensored) Glimmer, same artifact as the uncensored presets. |
+| `run-glimmer15.bat` | Muse Glimmer 1.5 30B | runbat (`glimmer15`) | Glimmer 1.5 30B via `run.bat`. |
 | `run-nemochonk.bat` | NemoChonk-Nano-95B-A7B | runbat (`nemochonk`) | Preview, text only, 64 GB RAM, keep on NVMe. |
 
 Selecting a default (preset artifact or preset) **locks** the setting fields — runner
 name, launch mode, context, KV, speculation, vision, extra flags, and file name all
 come from the preset and cannot be edited; only the artifact/preset selectors, the
-save folder, and Test/Validate/Save stay active. The Glimmer XXX presets are
-defaults too: same default artifact, jailbroken by the LoRA above — switch between
-censored / 72K / 202K from the preset selector. **Custom** means a separate artifact
-not in the Defaults group (e.g. the baked-in uncensored Qwen4 conversion, or any
-converted/local `.ninfer`): every field is editable.
+save folder, and Test/Validate/Save stay active. **Custom** means a separate
+artifact not in the Defaults group (a converted/local `.ninfer`): every field is
+editable.
 
 Regenerate them headlessly at any time with `--generate-runners` (see below); existing
 files are never overwritten, so edit the generated `.bat`s freely or delete them to
