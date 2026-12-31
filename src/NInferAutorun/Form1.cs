@@ -212,8 +212,14 @@ public sealed class MainForm : Form
         _grid.Columns.Add("Name", "Name");
         _grid.Columns.Add("WireId", "Model id (as sent by clients)");
         _grid.Columns.Add("RunnerPath", "Runner .bat");
-        _grid.Columns.Add("Enabled", "Enabled");
-        _grid.Columns["Enabled"]!.Width = 60;
+        _grid.Columns.Add(new DataGridViewCheckBoxColumn
+        {
+            Name = "Enabled",
+            HeaderText = "Enabled",
+            Width = 60,
+            FillWeight = 5,
+            DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
+        });
         modelLayout.Controls.Add(_grid, 0, 0);
         var modelBtns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         modelBtns.Controls.Add(Btn("Add row", (_, _) => _grid.Rows.Add("", "", "", true), 90));
