@@ -304,7 +304,9 @@ public sealed class MainForm : Form
         _extraEnvTxt = new TextBox { Width = 120, Height = 40, Multiline = true };
         _runnerNameTxt = new TextBox { Width = 120 };
         _studioSaveTxt = new TextBox { Width = 120, Text = _store.Settings.SaveRunnersFolder };
-        _fileNameTxt = new TextBox { Width = 120 };
+        _fileNameTxt = new TextBox { Width = 120, ReadOnly = true };
+        // File name is always the runner name, normalized: lowercased, "_" separators.
+        _runnerNameTxt.TextChanged += (_, _) => _fileNameTxt.Text = RunnerTemplate.FileNameFor(_runnerNameTxt.Text);
 
         Panel BrowsePanel(Control fill, EventHandler browse)
         {
@@ -1699,9 +1701,10 @@ public sealed class MainForm : Form
 
     private RunnerDefinition ReadDefinitionFromUi()
     {
+        var runnerName = string.IsNullOrWhiteSpace(_runnerNameTxt.Text) ? "My runner" : _runnerNameTxt.Text.Trim();
         return new RunnerDefinition
         {
-            Name = string.IsNullOrWhiteSpace(_runnerNameTxt.Text) ? "My runner" : _runnerNameTxt.Text.Trim(),
+            Name = runnerName,
             Mode = _modeCombo.Text,
             ModelKey = _modelKeyCombo.Text.Trim(),
             Profile = _profileCombo.Text,
@@ -1725,7 +1728,7 @@ public sealed class MainForm : Form
             DraftModelPath = _draftModelTxt.Text.Trim(),
             ExtraFlags = _extraFlagsTxt.Text.Trim(),
             ExtraEnv = _extraEnvTxt.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList(),
-            SuggestedFileName = _fileNameTxt.Text.Trim(),
+            SuggestedFileName = RunnerTemplate.FileNameFor(runnerName),
         };
     }
 
@@ -1773,9 +1776,7 @@ public sealed class MainForm : Form
             _draftModelTxt.Text = d.DraftModelPath;
             _extraFlagsTxt.Text = d.ExtraFlags;
             _extraEnvTxt.Text = string.Join(Environment.NewLine, d.ExtraEnv);
-            _fileNameTxt.Text = string.IsNullOrWhiteSpace(d.SuggestedFileName)
-                ? $"run-{RunnerTemplate.Slug(string.IsNullOrWhiteSpace(d.ServerModelId) ? d.ModelKey : d.ServerModelId)}.bat"
-                : d.SuggestedFileName;
+            _fileNameTxt.Text = RunnerTemplate.FileNameFor(d.Name);
             _presetCombo.Text = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name) ? d.Name : "(custom / blank)";
             // Keep the artifact selector on the definition's artifact (matters
             // when a preset is picked and its artifact differs from the current one).
@@ -1840,10 +1841,8 @@ public sealed class MainForm : Form
     {
         var def = ReadDefinitionFromUi();
         var folder = _studioSaveTxt.Text.Trim();
-        var fileName = _fileNameTxt.Text.Trim();
+        var fileName = RunnerTemplate.FileNameFor(def.Name);
         if (string.IsNullOrWhiteSpace(folder)) { MessageBox.Show("Choose a save folder first.", "Runner Studio"); return; }
-        if (string.IsNullOrWhiteSpace(fileName) || !fileName.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
-            fileName = $"run-{RunnerTemplate.Slug(def.Name)}.bat";
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, fileName);
         if (File.Exists(path) && MessageBox.Show($"Overwrite {path}?", "Runner Studio", MessageBoxButtons.YesNo) != DialogResult.Yes) return;

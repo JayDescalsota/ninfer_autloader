@@ -224,6 +224,21 @@ public static class RunnerTemplate
         var s = new string(name.Select(c => bad.Contains(c) || c == ' ' ? '-' : c).ToArray()).Trim('-').ToLowerInvariant();
         return s.Length == 0 ? "runner" : s;
     }
+
+    /// <summary>Runner file name derived from the runner name: lowercased, with
+    /// every run of non-alphanumeric characters collapsed to a single "_",
+    /// plus a ".bat" extension. E.g. "Qwen 3.8 27B 262K" -> "qwen_3_8_27b_262k.bat".</summary>
+    public static string FileNameFor(string name)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in (name ?? "").Trim())
+        {
+            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            else if (sb.Length > 0 && sb[^1] != '_') sb.Append('_');
+        }
+        var stem = sb.ToString().TrimEnd('_');
+        return (stem.Length == 0 ? "runner" : stem) + ".bat";
+    }
 }
 
 public static class Presets
