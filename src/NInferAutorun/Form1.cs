@@ -219,9 +219,9 @@ public sealed class MainForm : Form
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
-        for (int r = 0; r < 16; r++) form.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        form.RowStyles[12] = new RowStyle(SizeType.Absolute, 58);
-        form.RowStyles[13] = new RowStyle(SizeType.Absolute, 44);
+        for (int r = 0; r < 17; r++) form.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        form.RowStyles[13] = new RowStyle(SizeType.Absolute, 58);
+        form.RowStyles[14] = new RowStyle(SizeType.Absolute, 44);
         _presetCombo = Cbo(new[] { "(custom / blank)" }.Concat(Presets.All(_store.Settings.NinferRoot).Select(p => p.Name)));
         _presetCombo.SelectedIndexChanged += (_, _) => ApplyPreset();
         _artifactCombo = Cbo(Array.Empty<string>());
@@ -274,6 +274,8 @@ public sealed class MainForm : Form
         // Guided flow: 1) pick a model artifact (repo defaults listed first),
         // 2) start from a preset (auto-applied when a preset artifact is picked),
         // 3) tweak settings, then Test / Validate / Save below.
+        // Artifact consumes the whole control row (label + dropdown + Browse);
+        // its full path gets the row below instead of sharing this one.
         Cell(Lbl("1. Model artifact:"), 0, 0);
         Cell(BrowsePanel(_artifactCombo, (_, _) =>
         {
@@ -284,29 +286,29 @@ public sealed class MainForm : Form
                 var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
                 if (preset != null) ApplyDefinition(preset); else UpdatePreview();
             }
-        }), 0, 1);
-        Cell(Lbl("1. Artifact path:"), 0, 2); Cell(_artifactTxt, 0, 3);
-        Pair(1, "2. Start from preset:", _presetCombo, "Runner name:", _runnerNameTxt);
-        Pair(2, "3. Launch mode:", _modeCombo, "Profile:", _profileCombo);
-        Pair(3, "Via run.bat: model key", _modelKeyCombo, "Server model-id:", _serverIdTxt);
-        Pair(4, "Host:", _hostCombo, "Standalone port:", _standalonePortNum);
-        Pair(5, "Context tokens:", _ctxCombo, "Fit floor (0=off):", _fitCombo);
-        Pair(6, "KV cap direct (0=ctx):", _kvCapCombo, "KV dtype (blank=auto):", _kvCombo);
-        Pair(7, "Speculation:", _specCombo, "Draft tokens (0=auto):", _draftCombo);
-        Pair(8, "Prefill chunk (0=auto):", _chunkCombo, "Concurrency (0=auto):", _concCombo);
-        Pair(9, "Host context MiB (0=auto):", _hostMibCombo, "VRAM headroom (-1=auto):", _vramCombo);
-        Pair(10, "Vision:", _visionCombo, "Vision residency:", _residencyCombo);
-        Cell(Lbl("Draft model folder:"), 11, 0);
+        }), 0, 1, span: 3);
+        Cell(Lbl("1. Artifact path:"), 1, 0); Cell(_artifactTxt, 1, 1, span: 3);
+        Pair(2, "2. Start from preset:", _presetCombo, "Runner name:", _runnerNameTxt);
+        Pair(3, "3. Launch mode:", _modeCombo, "Profile:", _profileCombo);
+        Pair(4, "Via run.bat: model key", _modelKeyCombo, "Server model-id:", _serverIdTxt);
+        Pair(5, "Host:", _hostCombo, "Standalone port:", _standalonePortNum);
+        Pair(6, "Context tokens:", _ctxCombo, "Fit floor (0=off):", _fitCombo);
+        Pair(7, "KV cap direct (0=ctx):", _kvCapCombo, "KV dtype (blank=auto):", _kvCombo);
+        Pair(8, "Speculation:", _specCombo, "Draft tokens (0=auto):", _draftCombo);
+        Pair(9, "Prefill chunk (0=auto):", _chunkCombo, "Concurrency (0=auto):", _concCombo);
+        Pair(10, "Host context MiB (0=auto):", _hostMibCombo, "VRAM headroom (-1=auto):", _vramCombo);
+        Pair(11, "Vision:", _visionCombo, "Vision residency:", _residencyCombo);
+        Cell(Lbl("Draft model folder:"), 12, 0);
         Cell(BrowsePanel(_draftModelTxt, (_, _) =>
         {
             using var d = new FolderBrowserDialog();
             if (d.ShowDialog() == DialogResult.OK) { _draftModelTxt.Text = d.SelectedPath; UpdatePreview(); }
-        }), 11, 1, span: 3);
-        Cell(Lbl("Extra serve flags (direct):"), 12, 0); Cell(_extraFlagsTxt, 12, 1, span: 3);
-        Cell(Lbl("Extra env lines (via run.bat):"), 13, 0); Cell(_extraEnvTxt, 13, 1, span: 3);
-        Cell(Lbl("Save folder:"), 14, 0);
-        Cell(BrowsePanel(_studioSaveTxt, (_, _) => PickFolder(_studioSaveTxt)), 14, 1, span: 3);
-        Pair(15, "File name:", _fileNameTxt, "", new Label());
+        }), 12, 1, span: 3);
+        Cell(Lbl("Extra serve flags (direct):"), 13, 0); Cell(_extraFlagsTxt, 13, 1, span: 3);
+        Cell(Lbl("Extra env lines (via run.bat):"), 14, 0); Cell(_extraEnvTxt, 14, 1, span: 3);
+        Cell(Lbl("Save folder:"), 15, 0);
+        Cell(BrowsePanel(_studioSaveTxt, (_, _) => PickFolder(_studioSaveTxt)), 15, 1, span: 3);
+        Pair(16, "File name:", _fileNameTxt, "", new Label());
         _draftModelTxt.TextChanged += (_, _) => UpdatePreview();
         layout.Controls.Add(form, 0, 0);
 
@@ -354,7 +356,7 @@ public sealed class MainForm : Form
                 layout.ColumnCount = 2; layout.RowCount = 3;
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 548));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 574));
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
                 page.AutoScrollMinSize = new Size(1080, 700);
@@ -365,10 +367,10 @@ public sealed class MainForm : Form
             {
                 layout.ColumnCount = 1; layout.RowCount = 4;
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-                // Fixed 548px row for the form: an AutoSize row here mis-measures
+                // Fixed 574px row for the form: an AutoSize row here mis-measures
                 // the nested TLP (collapses it to a few rows and overflows the
                 // cell); the page's AutoScroll handles scrolling below instead.
-                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 548));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 574));
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 250));
                 layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
