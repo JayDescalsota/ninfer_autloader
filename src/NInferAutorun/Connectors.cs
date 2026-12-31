@@ -52,14 +52,14 @@ public static class Connectors
             Kind = ConnectorKind.Json,
             ConfigPath = Path.Combine(Home, ".config", "opencode", "opencode.json"),
             Description = "Terminal agent. Add a provider, then pick 'ninfer/<model>' in the model picker. Model keys must match the proxy's /v1/models ids.",
-            FormatSummary = "JSON  •  provider.<id> { npm: @ai-sdk/openai-compatible, options.baseURL, models.<wire-id> }",
+            FormatSummary = "JSON  |  providers.<id> { package: @opencode/ai/providers/openai-compatible, settings.baseURL, models.<wire-id> }",
             Preview = (models, v1, _) =>
             {
                 var prov = new JsonObject
                 {
-                    ["npm"] = "@ai-sdk/openai-compatible",
                     ["name"] = "NInfer Autorun",
-                    ["options"] = new JsonObject { ["baseURL"] = v1, ["apiKey"] = "ninfer-autorun" },
+                    ["package"] = "@opencode/ai/providers/openai-compatible",
+                    ["settings"] = new JsonObject { ["baseURL"] = v1, ["apiKey"] = "ninfer-autorun" },
                     ["models"] = new JsonObject(),
                 };
                 foreach (var m in models)
@@ -69,19 +69,19 @@ public static class Connectors
                         entry["limit"] = new JsonObject { ["context"] = m.ContextTokens, ["output"] = Math.Min(m.ContextTokens / 8, 65536) };
                     prov["models"]![m.WireId] = entry;
                 }
-                var root = new JsonObject { ["$schema"] = "https://opencode.ai/config.json", ["provider"] = new JsonObject { ["ninfer"] = prov } };
+                var root = new JsonObject { ["$schema"] = "https://opencode.ai/config.json", ["providers"] = new JsonObject { ["ninfer"] = prov } };
                 if (models.Count > 0) root["model"] = $"ninfer/{models[0].WireId}";
                 return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             },
             Write = (existing, models, v1, _) =>
             {
                 var root = ParseJsonObject(existing);
-                var prov = GetOrCreate(GetOrCreate(root, "provider"), "ninfer");
-                prov["npm"] = "@ai-sdk/openai-compatible";
+                var prov = GetOrCreate(GetOrCreate(root, "providers"), "ninfer");
                 prov["name"] = "NInfer Autorun";
-                var options = GetOrCreate(prov, "options");
-                options["baseURL"] = v1;
-                options["apiKey"] = "ninfer-autorun";
+                prov["package"] = "@opencode/ai/providers/openai-compatible";
+                var settings = GetOrCreate(prov, "settings");
+                settings["baseURL"] = v1;
+                settings["apiKey"] = "ninfer-autorun";
                 var mobj = GetOrCreate(prov, "models");
                 foreach (var m in models)
                 {
@@ -90,6 +90,8 @@ public static class Connectors
                         entry["limit"] = new JsonObject { ["context"] = m.ContextTokens, ["output"] = Math.Min(m.ContextTokens / 8, 65536) };
                     mobj[m.WireId] = entry;
                 }
+                // Remove legacy v1 shape if present (provider/ninfer with npm/options) to avoid confusion.
+                if (root["provider"] is JsonObject legacy && legacy["ninfer"] != null) legacy.Remove("ninfer");
                 if (models.Count > 0) root["model"] = $"ninfer/{models[0].WireId}";
                 return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
             },
