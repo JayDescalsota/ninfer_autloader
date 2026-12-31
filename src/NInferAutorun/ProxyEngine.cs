@@ -28,6 +28,7 @@ public sealed class ProxyEngine
 
     public bool IsListening { get; private set; }
     public string LoadedWireId { get; private set; } = "";
+    public string LoadedServerId { get; private set; } = ""; // model id reported by ninfer /v1/models
     public string LoadingTarget { get; private set; } = "";
     public event Action<string, string>? StateChanged; // (loadedWireId, loadingTarget)
 
@@ -141,6 +142,7 @@ public sealed class ProxyEngine
         var probe = await ProbeAsync(s.InternalPort);
         if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
         {
+            LoadedServerId = probe.Id;
             if (!string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)) { LoadedWireId = wireId; RaiseState(); }
             return null;
         }
@@ -182,6 +184,7 @@ public sealed class ProxyEngine
             string current;
             if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
+                LoadedServerId = probe.Id;
                 LoadedWireId = wireId; RaiseState();
                 return null;
             }
@@ -206,7 +209,7 @@ public sealed class ProxyEngine
                 await Task.Delay(500);
                 current = await GetInternalModelIdAsync(s.InternalPort);
                 if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
-                { LoadedWireId = wireId; RaiseState(); return null; }
+                { LoadedServerId = current; LoadedWireId = wireId; RaiseState(); return null; }
             }
 
             // Final recheck after the drain: never reload the model already serving
@@ -214,7 +217,7 @@ public sealed class ProxyEngine
             current = await GetInternalModelIdAsync(s.InternalPort);
             if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
-                LoadedWireId = wireId; RaiseState();
+                LoadedServerId = current; LoadedWireId = wireId; RaiseState();
                 return null;
             }
             if (string.IsNullOrEmpty(current) && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
@@ -288,6 +291,7 @@ public sealed class ProxyEngine
                         // Server is up. Accept it: the reported id can differ from our wire id
                         // (e.g. glimmer15 reports "Muse-Glimmer-1.5-30B-NInfer-3090").
                         LoadedWireId = wireId;
+                        LoadedServerId = current;
                         LoadingTarget = "";
                         _lastSwitchUtc = DateTime.UtcNow;
                         RaiseState();
@@ -419,6 +423,18 @@ public sealed class ProxyEngine
                     if (string.IsNullOrWhiteSpace(model)) { await WriteJsonAsync(stream, 400, "{\"error\":{\"message\":\"autorun: missing model field\"}}"); return; }
                     var err = await EnsureLoadedAsync(model);
                     if (err != null) { await WriteJsonAsync(stream, 503, $"{{\"error\":{{\"message\":\"autorun: {EscapeJson(err)}\"}}}}"); return; }
+                    // The proxy wire id (e.g. "glimmer15") may differ from the server's actual
+                    // model id (e.g. "Muse-Glimmer-1.5-30B-NInfer-3090"); rewrite so ninfer accepts it.
+                    var serverId = LoadedServerId;
+                    if (!string.IsNullOrWhiteSpace(serverId) && !string.Equals(model, serverId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try
+                        {
+                            var node = System.Text.Json.Nodes.JsonNode.Parse(body);
+                            if (node is System.Text.Json.Nodes.JsonObject obj) { obj["model"] = serverId; body = Encoding.UTF8.GetBytes(obj.ToJsonString()); }
+                        }
+                        catch { }
+                    }
                 }
                 else if (path == "/v1/models" && method == "GET")
                 {
