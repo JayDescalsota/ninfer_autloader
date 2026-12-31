@@ -238,6 +238,10 @@ The **Control** tab grid is the routing table: *wire model-id → runner `.bat`*
 
 - **Name** — friendly label shown in dropdowns/tray.
 - **Model id (as sent by clients)** — the exact `model` string clients must send.
+  This is the runner preset's **alias**, unique per runner: several runners of
+  the same artifact (e.g. Glimmer at 52K and at 65K) each get their own alias,
+  even though they share one artifact and one server/`run.bat` id. The proxy
+  routes on the alias, then rewrites the request to the id the server reports.
 - **Runner .bat** — any batch file that starts NInfer with the desired model/options.
   Standard generated runners live in the save-runners folder and are named in the
   **Enabled** column's table (`StandardGenerated`).
@@ -245,6 +249,14 @@ The **Control** tab grid is the routing table: *wire model-id → runner `.bat`*
 
 Use **Add row** / **Remove row** / **Browse runner…**, then **Save model table**.
 Rows with neither a model id nor a runner path are dropped on save.
+The toolbar above the grid filters rows by name, model id, or runner path
+(filtering only hides rows — hidden rows and unsaved edits survive a save),
+and sorts the table by name, model id, runner file, or Enabled (or click a
+column header to sort natively). The Connectors tab has the same idea for
+its model list, plus a source filter (built-in presets / custom runners /
+local) and a context-size sort; checkmarks survive filtering, sorting, and
+re-discovery. The divider between the model list and the code preview is
+draggable (a `SplitContainer`), starting at 40/60.
 
 ## Runner Studio
 
@@ -305,8 +317,25 @@ the full table output plus elapsed time in the Test/validation/output pane. It r
 `NINFER_PRINT_SETTINGS=on` (no server start, no port stopping), and shows the
 resolved settings output — handy for catching flag errors before saving.
 **Save runner** writes the `.bat`, optionally creates a desktop shortcut (same icon
-as the app), and optionally adds/updates the model-table row
-(`wire id = server model-id if set, else the preset/run.bat key mapping`).
+as the app), and optionally adds/updates the model-table row. Saving never
+overwrites an existing file, and a default preset's file/row is never replaced:
+to customize a default, give the runner a new name first. The new runner gets
+its own **alias** — the built-in presets keep their canonical ids (`glimmer15`,
+`qwen3.8-27b`, …), while a user preset aliases from its runner name
+(`Muse Glimmer 1.5 30B 65K` → `muse-glimmer-1-5-30b-65k`), made unique with
+a `-2` suffix if needed. The alias is shown read-only next to the file name
+and stored in the `.bat`'s `NRDEF` block, so the preset reappears in the
+preset list for its artifact and Connectors list it (with its own context
+limit) alongside the default. The shared server/`run.bat` id is still set via
+the *Server model-id* field / `run.bat` model key.
+
+**Updating / deleting a custom preset.** Saved custom presets appear in the
+*2. Start from preset* list for their artifact (built-ins and user presets
+alike). Pick one to load it unlocked, tweak the settings, and **Save runner**
+again — it overwrites its own file in place, keeping its alias and model-table
+row (renaming it removes the old file/row). **Delete preset** deletes the
+selected saved preset's `.bat`, its model-table row(s), and its desktop
+shortcut; built-in defaults cannot be deleted.
 
 ## Model Converter
 

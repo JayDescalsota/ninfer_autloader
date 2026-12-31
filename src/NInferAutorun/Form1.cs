@@ -29,6 +29,11 @@ public sealed class MainForm : Form
     private readonly ToolTip _tip = new() { AutoPopDelay = 20000, InitialDelay = 300, ReshowDelay = 100 };
     private DataGridView _grid = null!;
     private TextBox _logTxt = null!;
+    // Model-table sort/filter toolbar
+    private TextBox _modelFilterTxt = null!;
+    private ComboBox _modelSortCombo = null!;
+    private CheckBox _modelSortDescChk = null!, _modelEnabledOnlyChk = null!;
+    private Label _modelCountLbl = null!;
 
     // Runner Studio controls
     private ComboBox _presetCombo = null!, _artifactCombo = null!, _modeCombo = null!, _modelKeyCombo = null!;
@@ -39,10 +44,14 @@ public sealed class MainForm : Form
     private ComboBox _specCombo = null!, _draftCombo = null!, _chunkCombo = null!, _concCombo = null!;
     private ComboBox _hostMibCombo = null!, _vramCombo = null!, _visionCombo = null!, _residencyCombo = null!;
     private TextBox _extraFlagsTxt = null!, _extraEnvTxt = null!, _runnerNameTxt = null!;
-    private TextBox _studioSaveTxt = null!, _fileNameTxt = null!;
+    private TextBox _studioSaveTxt = null!, _fileNameTxt = null!, _aliasTxt = null!;
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
+    // .bat the Studio form was loaded from (saved custom preset or Import .bat);
+    // "" for built-in defaults / blank. Lets Save update in place (or clean up
+    // the old file when the preset is renamed) instead of always creating new.
+    private string _loadedPresetPath = "";
     private TableLayoutPanel? _studioForm; // Runner Studio form grid, for locking defaults
     private bool _studioIsDefault;         // a built-in preset is applied: settings locked
     // Full paths parallel to _artifactCombo's display items; null marks a
@@ -89,6 +98,16 @@ public sealed class MainForm : Form
     private TextBox _connPreview = null!;
     private Label _connResultLbl = null!;
     private CheckBox _connNetworkChk = null!;
+    // Connector model sort/filter toolbar. _connAllModels is the unfiltered
+    // discovery result; _connSeen/_connChecked remember each wire's check
+    // state across filter, sort and re-discovery.
+    private TextBox _connFilterTxt = null!;
+    private ComboBox _connSortCombo = null!, _connSourceCombo = null!;
+    private CheckBox _connCheckedOnlyChk = null!;
+    private Label _connCountLbl = null!;
+    private readonly List<ConnectorModel> _connAllModels = new();
+    private readonly HashSet<string> _connSeen = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _connChecked = new(StringComparer.OrdinalIgnoreCase);
 
     // NInfer Web tab controls
     private WebView2? _web;
@@ -205,9 +224,32 @@ public sealed class MainForm : Form
         controlLayout.Controls.Add(btnPanel, 0, 1);
 
         var modelPanel = new GroupBox { Text = "Models — wire model-id -> runner .bat (requests are captured on the listen port and matched to these ids)", Dock = DockStyle.Fill };
-        var modelLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2 };
+        var modelLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 3 };
+        modelLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         modelLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         modelLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        // Sort/filter toolbar: filtering only hides rows (edits and hidden rows
+        // survive Save model table); sorting reorders _store.Models itself.
+        // Clicking a column header also sorts the grid natively.
+        var modelToolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        modelToolbar.Controls.Add(Lbl("Filter:", 55));
+        _modelFilterTxt = new TextBox { Width = 200 };
+        _modelFilterTxt.TextChanged += (_, _) => ApplyModelGridFilter();
+        modelToolbar.Controls.Add(_modelFilterTxt);
+        modelToolbar.Controls.Add(Lbl("Sort:", 40));
+        _modelSortCombo = Cbo(new[] { "No sort (saved order)", "Name", "Model id", "Runner file", "Enabled" });
+        _modelSortCombo.Width = 170;
+        _modelSortCombo.SelectedIndexChanged += (_, _) => SortModelGrid();
+        modelToolbar.Controls.Add(_modelSortCombo);
+        _modelSortDescChk = new CheckBox { Text = "Descending", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        _modelSortDescChk.CheckedChanged += (_, _) => SortModelGrid();
+        modelToolbar.Controls.Add(_modelSortDescChk);
+        _modelEnabledOnlyChk = new CheckBox { Text = "Enabled only", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        _modelEnabledOnlyChk.CheckedChanged += (_, _) => ApplyModelGridFilter();
+        modelToolbar.Controls.Add(_modelEnabledOnlyChk);
+        _modelCountLbl = new Label { Text = "", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        modelToolbar.Controls.Add(_modelCountLbl);
+        modelLayout.Controls.Add(modelToolbar, 0, 0);
         _grid = new DataGridView { Dock = DockStyle.Fill, AllowUserToAddRows = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
         _grid.Columns.Add("Name", "Name");
         _grid.Columns.Add("WireId", "Model id (as sent by clients)");
@@ -220,7 +262,7 @@ public sealed class MainForm : Form
             FillWeight = 5,
             DefaultCellStyle = new DataGridViewCellStyle { Alignment = DataGridViewContentAlignment.MiddleCenter },
         });
-        modelLayout.Controls.Add(_grid, 0, 0);
+        modelLayout.Controls.Add(_grid, 0, 1);
         var modelBtns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         modelBtns.Controls.Add(Btn("Add row", (_, _) => _grid.Rows.Add("", "", "", true), 90));
         modelBtns.Controls.Add(Btn("Remove row", (_, _) => { foreach (DataGridViewRow r in _grid.SelectedRows) _grid.Rows.Remove(r); }, 110));
@@ -231,7 +273,7 @@ public sealed class MainForm : Form
             if (d.ShowDialog() == DialogResult.OK) _grid.CurrentRow.Cells["RunnerPath"].Value = d.FileName;
         }, 140));
         modelBtns.Controls.Add(Btn("Save model table", (_, _) => { ReadGridToStore(); Store.Save(_store); SyncModelsUi(); Log("Model table saved."); }, 140));
-        modelLayout.Controls.Add(modelBtns, 0, 1);
+        modelLayout.Controls.Add(modelBtns, 0, 2);
         modelPanel.Controls.Add(modelLayout);
         controlLayout.Controls.Add(modelPanel, 0, 2);
 
@@ -315,8 +357,11 @@ public sealed class MainForm : Form
         _runnerNameTxt = new TextBox { Width = 120 };
         _studioSaveTxt = new TextBox { Width = 120, Text = _store.Settings.SaveRunnersFolder };
         _fileNameTxt = new TextBox { Width = 120, ReadOnly = true };
-        // File name is always the runner name, normalized: lowercased, "_" separators.
-        _runnerNameTxt.TextChanged += (_, _) => _fileNameTxt.Text = RunnerTemplate.FileNameFor(_runnerNameTxt.Text);
+        _aliasTxt = new TextBox { Width = 120, ReadOnly = true };
+        // File name and alias are always derived from the runner name: the file
+        // uses "_" separators, the client-facing alias uses "-" (see
+        // Presets.AliasOf). Built-in defaults keep their canonical alias.
+        _runnerNameTxt.TextChanged += (_, _) => { _fileNameTxt.Text = RunnerTemplate.FileNameFor(_runnerNameTxt.Text); UpdateAliasPreview(); };
 
         Panel BrowsePanel(Control fill, EventHandler browse)
         {
@@ -352,9 +397,10 @@ public sealed class MainForm : Form
                 var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase))
                           ?? Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
                 RefreshPresetList(preset?.Name ?? "(custom / blank)");
-                if (preset != null) ApplyDefinition(preset);
+                if (preset != null) ApplyDefinition(preset, "");
                 else
                 {
+                    _loadedPresetPath = "";
                     _studioIsDefault = false;
                     SetStudioLocked(false);
                     UpdatePreview();
@@ -382,7 +428,7 @@ public sealed class MainForm : Form
         Cell(Lbl("Extra env lines (via run.bat):"), 14, 0); Cell(_extraEnvTxt, 14, 1, span: 3);
         Cell(Lbl("Save folder:"), 15, 0);
         Cell(BrowsePanel(_studioSaveTxt, (_, _) => PickFolder(_studioSaveTxt)), 15, 1, span: 3);
-        Pair(16, "File name:", _fileNameTxt, "", new Label());
+        Pair(16, "File name:", _fileNameTxt, "Alias (client model id):", _aliasTxt);
         _draftModelTxt.TextChanged += (_, _) => UpdatePreview();
         layout.Controls.Add(form, 0, 0);
 
@@ -397,6 +443,7 @@ public sealed class MainForm : Form
         studioBtns.Controls.Add(Btn("Test (bench)", (_, _) => TestRunner(), 110));
         studioBtns.Controls.Add(Btn("Validate (--print-settings)", (_, _) => ValidateRunner(), 210));
         studioBtns.Controls.Add(Btn("Save runner", (_, _) => SaveRunnerFromStudio(), 120));
+        studioBtns.Controls.Add(Btn("Delete preset", (_, _) => DeletePresetFromStudio(), 110));
         studioBtns.Controls.Add(Btn("Import .bat…", (_, _) => ImportBat(), 120));
         studioBtns.Controls.Add(_shortcutChk);
         studioBtns.Controls.Add(_addToModelsChk);
@@ -488,11 +535,12 @@ public sealed class MainForm : Form
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase))
                       ?? Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
             RefreshPresetList(preset?.Name ?? "(custom / blank)");
-            if (preset != null) ApplyDefinition(preset); // prompts to download if the preset artifact is missing
+            if (preset != null) ApplyDefinition(preset, ""); // prompts to download if the preset artifact is missing
             else
             {
                 // Not a default: this is a custom model — unlock every field and
                 // mark the preset selector as custom (values stay, editable).
+                _loadedPresetPath = "";
                 _studioIsDefault = false;
                 SetStudioLocked(false);
                 MaybePromptDownloadModel(_artifactTxt.Text);
@@ -500,6 +548,7 @@ public sealed class MainForm : Form
             UpdatePreview();
         };
         RefreshArtifacts();
+        RefreshPresetList(); // include saved custom presets for the initially selected artifact
         UpdatePreview();
         _studioReady = true;
     }
@@ -1045,9 +1094,10 @@ public sealed class MainForm : Form
 
     private void BuildConnectors(TabPage page)
     {
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4, Padding = new Padding(6) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5, Padding = new Padding(6) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -1075,28 +1125,81 @@ public sealed class MainForm : Form
         layout.Controls.Add(_connInfoLbl, 0, 1);
         layout.SetColumnSpan(_connInfoLbl, 2);
 
+        // Sort/filter toolbar: filtering/sorting only rebuilds the visible view
+        // from _connAllModels; each model's check state is remembered by wire id.
+        var connToolbar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        connToolbar.Controls.Add(Lbl("Filter:", 55));
+        _connFilterTxt = new TextBox { Width = 200 };
+        _connFilterTxt.TextChanged += (_, _) => RebuildConnectorView();
+        connToolbar.Controls.Add(_connFilterTxt);
+        connToolbar.Controls.Add(Lbl("Source:", 55));
+        _connSourceCombo = Cbo(new[] { "All sources", "Built-in presets", "Custom runners", "Local / model table" });
+        _connSourceCombo.Width = 170;
+        _connSourceCombo.SelectedIndexChanged += (_, _) => RebuildConnectorView();
+        connToolbar.Controls.Add(_connSourceCombo);
+        connToolbar.Controls.Add(Lbl("Sort:", 40));
+        _connSortCombo = Cbo(new[] { "Discovery order", "Name A → Z", "Name Z → A", "Model id A → Z", "Model id Z → A", "Context: largest first", "Context: smallest first" });
+        _connSortCombo.Width = 200;
+        _connSortCombo.SelectedIndexChanged += (_, _) => RebuildConnectorView();
+        connToolbar.Controls.Add(_connSortCombo);
+        _connCheckedOnlyChk = new CheckBox { Text = "Checked only", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        _connCheckedOnlyChk.CheckedChanged += (_, _) => RebuildConnectorView();
+        connToolbar.Controls.Add(_connCheckedOnlyChk);
+        _connCountLbl = new Label { Text = "", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        connToolbar.Controls.Add(_connCountLbl);
+        layout.Controls.Add(connToolbar, 0, 2);
+        layout.SetColumnSpan(connToolbar, 2);
+
         _connModels = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false, HorizontalScrollbar = true };
         // ItemCheck fires before the checked state updates; defer so the preview
         // reflects the new selection (otherwise the last-unchecked item "sticks").
-        _connModels.ItemCheck += (_, _) =>
+        _connModels.ItemCheck += (_, e) =>
         {
             if (_rebuildingConn) return;
+            if (e.Index >= 0 && e.Index < _connModels.Items.Count && _connModels.Items[e.Index] is ConnectorModel m)
+            {
+                if (e.NewValue == CheckState.Checked) _connChecked.Add(m.WireId); else _connChecked.Remove(m.WireId);
+            }
             if (IsHandleCreated) BeginInvoke((Action)RefreshConnectorPreview);
             else RefreshConnectorPreview();
         };
-        layout.Controls.Add(_connModels, 0, 2);
-
         _connPreview = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9), WordWrap = false };
-        layout.Controls.Add(_connPreview, 1, 2);
+
+        // Draggable border between the models list and the code preview:
+        // a SplitContainer instead of fixed 40/60 percent columns. Start at
+        // 40% (the old split), keep both panes usable while dragging.
+        var connSplit = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+            Orientation = Orientation.Vertical,
+            SplitterWidth = 6,
+            FixedPanel = FixedPanel.None,
+        };
+        connSplit.Panel1.Controls.Add(_connModels);
+        connSplit.Panel2.Controls.Add(_connPreview);
+        layout.Controls.Add(connSplit, 0, 3);
+        layout.SetColumnSpan(connSplit, 2);
+        // Min-sizes and the initial 40% split go in here, not the initializer:
+        // setting them while Width is still 0 throws (SplitterDistance must be
+        // between Panel1MinSize and Width - Panel2MinSize).
+        var splitInitialized = false;
+        connSplit.Resize += (_, _) =>
+        {
+            if (splitInitialized || connSplit.Width < 400) return;
+            splitInitialized = true;
+            connSplit.Panel1MinSize = 150;
+            connSplit.Panel2MinSize = 150;
+            connSplit.SplitterDistance = Math.Clamp(connSplit.Width * 40 / 100, 150, connSplit.Width - 150 - connSplit.SplitterWidth);
+        };
 
         var btnRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         btnRow.Controls.Add(Btn("Write to file", (_, _) => WriteConnector(), 120));
         btnRow.Controls.Add(Btn("Copy config", (_, _) => { try { Clipboard.SetText(_connPreview.Text); _connResultLbl.Text = "Copied to clipboard."; } catch (Exception ex) { _connResultLbl.Text = $"Copy failed: {ex.Message}"; } }, 120));
         btnRow.Controls.Add(Btn("Open config file", (_, _) => OpenConnectorFile(), 140));
         btnRow.Controls.Add(Btn("Open folder", (_, _) => OpenConnectorFolder(), 110));
-        _connResultLbl = new Label { Text = "Models come from presets (wire id + context length auto-set). Local/custom models are listed too. The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
+        _connResultLbl = new Label { Text = "One entry per runner preset: each runner gets its own alias (client model id) and context length, so several runners of the same model can be listed together. Local/custom models are listed too. The first checked model in the current sort order becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
         btnRow.Controls.Add(_connResultLbl);
-        layout.Controls.Add(btnRow, 0, 3);
+        layout.Controls.Add(btnRow, 0, 4);
         layout.SetColumnSpan(btnRow, 2);
 
         _connCombo.SelectedIndexChanged += (_, _) => RefreshConnectorPreview();
@@ -1114,18 +1217,64 @@ public sealed class MainForm : Form
         return list;
     }
 
+    /// <summary>Re-discovers all models and rebuilds the visible view.
+    /// New models start checked unless they are built-in presets (the old
+    /// default); models seen before keep whatever check state the user set.</summary>
     private void RefreshConnectorModels()
     {
         if (_connModels == null) return;
+        _connAllModels.Clear();
+        foreach (var m in Connectors.Discover(_store.Settings.NinferRoot, _store.Models, _store.Settings.SaveRunnersFolder))
+        {
+            _connAllModels.Add(m);
+            if (_connSeen.Add(m.WireId) && m.Source != "preset") _connChecked.Add(m.WireId);
+        }
+        RebuildConnectorView();
+    }
+
+    /// <summary>Applies the filter text, source, Checked-only toggle and sort
+    /// to _connAllModels and repopulates the list, preserving check states.</summary>
+    private void RebuildConnectorView()
+    {
+        if (_connModels == null) return;
+        IEnumerable<ConnectorModel> view = _connAllModels;
+        var q = _connFilterTxt?.Text.Trim() ?? "";
+        if (q.Length > 0)
+            view = view.Where(m => m.DisplayName.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                || m.WireId.Contains(q, StringComparison.OrdinalIgnoreCase)
+                                || m.Source.Contains(q, StringComparison.OrdinalIgnoreCase));
+        view = (_connSourceCombo?.SelectedItem?.ToString() ?? "All sources") switch
+        {
+            "Built-in presets" => view.Where(m => m.Source == "preset"),
+            "Custom runners" => view.Where(m => m.Source == "runner"),
+            "Local / model table" => view.Where(m => m.Source is "models folder" or "model table"),
+            _ => view,
+        };
+        if (_connCheckedOnlyChk?.Checked ?? false)
+            view = view.Where(m => _connChecked.Contains(m.WireId));
+        view = (_connSortCombo?.SelectedItem?.ToString() ?? "Discovery order") switch
+        {
+            "Name A → Z" => view.OrderBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.WireId, StringComparer.OrdinalIgnoreCase),
+            "Name Z → A" => view.OrderByDescending(m => m.DisplayName, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.WireId, StringComparer.OrdinalIgnoreCase),
+            "Model id A → Z" => view.OrderBy(m => m.WireId, StringComparer.OrdinalIgnoreCase),
+            "Model id Z → A" => view.OrderByDescending(m => m.WireId, StringComparer.OrdinalIgnoreCase),
+            "Context: largest first" => view.OrderByDescending(m => m.ContextTokens).ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase),
+            "Context: smallest first" => view.OrderBy(m => m.ContextTokens).ThenBy(m => m.DisplayName, StringComparer.OrdinalIgnoreCase),
+            _ => view,
+        };
+        var list = view.ToList();
         _rebuildingConn = true;
-        _connModels.Items.Clear();
-        foreach (var m in Connectors.Discover(_store.Settings.NinferRoot, _store.Models))
-            _connModels.Items.Add(m);
-        // Presets start unchecked by default; custom/local entries keep the
-        // previous behaviour and start checked.
-        for (int i = 0; i < _connModels.Items.Count; i++)
-            _connModels.SetItemChecked(i, _connModels.Items[i] is ConnectorModel m && m.Source != "preset");
-        _rebuildingConn = false;
+        try
+        {
+            _connModels.Items.Clear();
+            foreach (var m in list)
+            {
+                _connModels.Items.Add(m);
+                _connModels.SetItemChecked(_connModels.Items.Count - 1, _connChecked.Contains(m.WireId));
+            }
+        }
+        finally { _rebuildingConn = false; }
+        if (_connCountLbl != null) _connCountLbl.Text = $"{list.Count} of {_connAllModels.Count} shown";
         RefreshConnectorPreview();
     }
 
@@ -1450,8 +1599,8 @@ public sealed class MainForm : Form
             var wire = m.WireId;
             loadItem.DropDownItems.Add(wire, null, async (_, _) =>
             {
-                var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true);
-                if (err == null) Balloon($"Loaded {wire}");
+                var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true, forceReload: true);
+                if (err == null) Balloon($"Reloaded {wire}");
             });
         }
         menu.Items.Add(loadItem);
@@ -1577,8 +1726,8 @@ public sealed class MainForm : Form
     {
         var wire = _loadCombo.Text;
         if (string.IsNullOrWhiteSpace(wire)) return;
-        var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true);
-        Log(err ?? $"Load requested: {wire} OK");
+        var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true, forceReload: true);
+        Log(err ?? $"Reload requested (restarting server, e.g. to apply a new context): {wire} OK");
         if (err == null) Balloon($"Loaded {wire}");
         RefreshStatus();
     }
@@ -1674,6 +1823,52 @@ public sealed class MainForm : Form
             _grid.Rows.Add(m.Name, m.WireId, m.RunnerPath, m.Enabled);
         FillWireCombos(_store.Settings.PreloadWireId);
         RebuildTrayMenu();
+        ApplyModelGridFilter(); // re-apply any active filter to the fresh rows
+    }
+
+    /// <summary>Hides grid rows not matching the filter text (name, model id or
+    /// runner path) or the Enabled-only toggle. Rows are only hidden, never
+    /// removed, so unsaved edits and hidden rows survive Save model table.</summary>
+    private void ApplyModelGridFilter()
+    {
+        if (_grid == null || _modelFilterTxt == null) return;
+        var q = _modelFilterTxt.Text.Trim();
+        var enabledOnly = _modelEnabledOnlyChk?.Checked ?? false;
+        var shown = 0;
+        foreach (DataGridViewRow r in _grid.Rows)
+        {
+            var matches = string.IsNullOrEmpty(q)
+                || (r.Cells["Name"].Value?.ToString() ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (r.Cells["WireId"].Value?.ToString() ?? "").Contains(q, StringComparison.OrdinalIgnoreCase)
+                || (r.Cells["RunnerPath"].Value?.ToString() ?? "").Contains(q, StringComparison.OrdinalIgnoreCase);
+            var enabled = r.Cells["Enabled"].Value is bool b && b;
+            r.Visible = matches && (!enabledOnly || enabled);
+            if (r.Visible) shown++;
+        }
+        if (_modelCountLbl != null) _modelCountLbl.Text = $"{shown} of {_grid.Rows.Count} shown";
+    }
+
+    /// <summary>Reorders _store.Models per the sort combo (stable; captures any
+    /// unsaved grid edits first) and re-renders. "No sort" restores nothing —
+    /// it keeps the current order (the grid as last saved / edited).</summary>
+    private void SortModelGrid()
+    {
+        if (_grid == null || _modelSortCombo == null || _modelSortCombo.SelectedIndex < 0) return;
+        var key = _modelSortCombo.Text;
+        if (key == "No sort (saved order)") return;
+        ReadGridToStore();
+        var desc = _modelSortDescChk?.Checked ?? false;
+        IOrderedEnumerable<ModelEntry> Sort(IEnumerable<ModelEntry> src) => key switch
+        {
+            "Name" => desc ? src.OrderByDescending(m => m.Name, StringComparer.OrdinalIgnoreCase) : src.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase),
+            "Model id" => desc ? src.OrderByDescending(m => m.WireId, StringComparer.OrdinalIgnoreCase) : src.OrderBy(m => m.WireId, StringComparer.OrdinalIgnoreCase),
+            "Runner file" => desc ? src.OrderByDescending(m => Path.GetFileName(m.RunnerPath), StringComparer.OrdinalIgnoreCase) : src.OrderBy(m => Path.GetFileName(m.RunnerPath), StringComparer.OrdinalIgnoreCase),
+            "Enabled" => desc ? src.OrderByDescending(m => m.Enabled) : src.OrderBy(m => m.Enabled),
+            _ => src.OrderBy(_ => 0),
+        };
+        _store.Models = Sort(_store.Models).ToList();
+        SyncModelsUi();
+        Log($"Model table sorted by {key.ToLowerInvariant()} ({(desc ? "descending" : "ascending")}) — press Save model table to keep the order.");
     }
 
     private void ReadGridToStore()
@@ -1786,7 +1981,36 @@ public sealed class MainForm : Form
             ExtraFlags = _extraFlagsTxt.Text.Trim(),
             ExtraEnv = _extraEnvTxt.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList(),
             SuggestedFileName = RunnerTemplate.FileNameFor(runnerName),
+            // The alias shown in the form (derived from the runner name, or the
+            // stored alias of an imported .bat). Saved into the NRDEF block so
+            // re-imports and Connectors use the same client model id.
+            Alias = _aliasTxt?.Text.Trim() ?? "",
+            // A definition carrying a default preset's name is that preset, not
+            // a custom runner; custom edits must get a new name (see save guard).
+            Custom = !Presets.All(ReadSettingsRoot()).Any(p => !p.Custom && string.Equals(p.Name, runnerName, StringComparison.OrdinalIgnoreCase)),
         };
+    }
+
+    private bool IsDefaultPresetName(string name) =>
+        Presets.All(ReadSettingsRoot()).Any(p => !p.Custom && string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Alias for a runner name alone (form display): the built-in
+    /// preset's canonical wire id when the name is a default preset, otherwise
+    /// a hyphenated slug of the name.</summary>
+    private string DeriveAliasFromName(string runnerName)
+    {
+        var root = ReadSettingsRoot();
+        if (IsDefaultPresetName(runnerName))
+        {
+            var preset = Presets.All(root).FirstOrDefault(p => !p.Custom && string.Equals(p.Name, runnerName, StringComparison.OrdinalIgnoreCase));
+            if (preset != null) return Presets.WireIdOf(preset);
+        }
+        return RunnerTemplate.AliasSlug(runnerName);
+    }
+
+    private void UpdateAliasPreview()
+    {
+        if (_aliasTxt != null) _aliasTxt.Text = DeriveAliasFromName(_runnerNameTxt?.Text ?? "");
     }
 
     /// <summary>Lock (default preset applied) or unlock (custom) the setting fields.
@@ -1803,8 +2027,11 @@ public sealed class MainForm : Form
         }
     }
 
-    private void ApplyDefinition(RunnerDefinition d)
+    private void ApplyDefinition(RunnerDefinition d, string? sourcePath = null)
     {
+        // null = leave _loadedPresetPath alone; "" = built-in default / blank;
+        // a path = a saved .bat this definition was loaded from.
+        if (sourcePath != null) _loadedPresetPath = sourcePath;
         _applyingDef = true;
         try
         {
@@ -1834,7 +2061,15 @@ public sealed class MainForm : Form
             _extraFlagsTxt.Text = d.ExtraFlags;
             _extraEnvTxt.Text = string.Join(Environment.NewLine, d.ExtraEnv);
             _fileNameTxt.Text = RunnerTemplate.FileNameFor(d.Name);
-            _presetCombo.Text = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name) ? d.Name : "(custom / blank)";
+            // Prefer the alias stored in the .bat; fall back to deriving it from
+            // the name (canonical for defaults, slug for user presets).
+            _aliasTxt.Text = !string.IsNullOrWhiteSpace(d.Alias) ? d.Alias.Trim() : DeriveAliasFromName(d.Name);
+            // Keep the preset's own name in the combo (built-in or saved custom),
+            // so "Start from preset" still shows which preset is loaded — and
+            // Delete preset can act on it. Only loose edits fall back to blank.
+            _presetCombo.Text = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name)
+                || SavedPresets().Any(s => string.Equals(s.Def.Name, d.Name, StringComparison.OrdinalIgnoreCase))
+                ? d.Name : "(custom / blank)";
             // Keep the artifact selector on the definition's artifact (matters
             // when a preset is picked and its artifact differs from the current one).
             var artIdx = _artifactPaths.FindIndex(p => p != null && string.Equals(p, d.ArtifactPath, StringComparison.OrdinalIgnoreCase));
@@ -1852,17 +2087,45 @@ public sealed class MainForm : Form
     // _rootTxt is created in BuildSettings, after BuildStudio may already apply a preset.
     private string ReadSettingsRoot() => _rootTxt == null || string.IsNullOrWhiteSpace(_rootTxt.Text) ? _store.Settings.NinferRoot : _rootTxt.Text.Trim();
 
+    /// <summary>Saved user runner presets: every NRDEF .bat in the save folder,
+    /// paired with its file path. Built-in defaults are the same kind of thing,
+    /// just shipped in code — a user preset saved from here reappears in the
+    /// preset list for its artifact, can be re-loaded to update it, and can be
+    /// deleted (defaults cannot).</summary>
+    private List<(RunnerDefinition Def, string Path)> SavedPresets()
+    {
+        var folder = !string.IsNullOrWhiteSpace(_studioSaveTxt?.Text) ? _studioSaveTxt.Text.Trim() : _store.Settings.SaveRunnersFolder;
+        var result = new List<(RunnerDefinition, string)>();
+        try
+        {
+            if (!Directory.Exists(folder)) return result;
+            foreach (var bat in Directory.EnumerateFiles(folder, "*.bat").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                if (RunnerTemplate.TryImport(bat) is { } def && !string.IsNullOrWhiteSpace(def.Name))
+                    result.Add((def, bat));
+        }
+        catch { }
+        return result;
+    }
+
+    private List<RunnerDefinition> SavedRunnerDefinitions() => SavedPresets().Select(s => s.Def).ToList();
+
     /// <summary>Show only presets that match the selected artifact (plus custom/blank).
-    /// Prevents applying a preset meant for a different model.</summary>
+    /// Built-in defaults and saved user presets for the artifact are listed alike;
+    /// prevents applying a preset meant for a different model.</summary>
     private void RefreshPresetList(string? selectName = null)
     {
         if (_presetCombo == null) return;
         var root = ReadSettingsRoot();
         var art = _artifactTxt?.Text?.Trim() ?? "";
-        var all = Presets.All(root);
-        var matches = string.IsNullOrWhiteSpace(art)
-            ? all.ToList()
-            : all.Where(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(art), StringComparison.OrdinalIgnoreCase)).ToList();
+        bool MatchesArtifact(string artifactPath) =>
+            string.IsNullOrWhiteSpace(art) ||
+            string.Equals(Path.GetFileName(artifactPath), Path.GetFileName(art), StringComparison.OrdinalIgnoreCase);
+        var matches = Presets.All(root).Where(p => MatchesArtifact(p.ArtifactPath)).ToList();
+        // Saved user presets for this artifact (built-in default files carry a
+        // default name, so they are already listed above — skip by name).
+        foreach (var saved in SavedRunnerDefinitions().Where(s => MatchesArtifact(s.ArtifactPath)))
+            if (!matches.Any(p => string.Equals(p.Name, saved.Name, StringComparison.OrdinalIgnoreCase)))
+                matches.Add(saved);
         // No artifact selected => show all. Artifact selected but no matching preset => only custom/blank.
         var prev = selectName ?? _presetCombo.Text;
         _applyingDef = true;
@@ -1882,9 +2145,15 @@ public sealed class MainForm : Form
     {
         if (_applyingDef) return;
         var name = _presetCombo.Text;
-        var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => p.Name == name);
-        if (preset != null) ApplyDefinition(preset);
-        else { _studioIsDefault = false; SetStudioLocked(false); UpdatePreview(); } // "(custom / blank)": editable
+        // Built-in defaults first; a saved user preset of the same name cannot
+        // exist (defaults keep their name, user presets must use a new one).
+        var builtIn = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => p.Name == name);
+        if (builtIn != null) { ApplyDefinition(builtIn, ""); return; }
+        var saved = SavedPresets().FirstOrDefault(s => string.Equals(s.Def.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (saved.Def != null) { ApplyDefinition(saved.Def, saved.Path); return; }
+        // "(custom / blank)": editable, not loaded from a file.
+        _loadedPresetPath = "";
+        _studioIsDefault = false; SetStudioLocked(false); UpdatePreview();
     }
 
     private void UpdatePreview()
@@ -1900,26 +2169,142 @@ public sealed class MainForm : Form
         var folder = _studioSaveTxt.Text.Trim();
         var fileName = RunnerTemplate.FileNameFor(def.Name);
         if (string.IsNullOrWhiteSpace(folder)) { MessageBox.Show("Choose a save folder first.", "Runner Studio"); return; }
+        // Default presets are fixed: saving under a default preset's name
+        // (which derives its file name) would overwrite the default runner.
+        // A custom variant must be created as a new preset with a new name.
+        if (IsDefaultPresetName(def.Name))
+        {
+            MessageBox.Show($"'{def.Name}' is a default preset and cannot be overwritten from Runner Studio.\n\nTo customize it, give the runner a new name first (e.g. \"{def.Name} 65K\") so it saves as a new preset, then edit its settings.", "Runner Studio");
+            return;
+        }
         Directory.CreateDirectory(folder);
         var path = Path.Combine(folder, fileName);
-        if (File.Exists(path) && MessageBox.Show($"Overwrite {path}?", "Runner Studio", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+        // Updating a loaded custom preset overwrites its own file (same name);
+        // any other existing file with this name belongs to a different runner
+        // and must not be clobbered — a default preset's file never is.
+        var isUpdate = false;
+        string? existingAlias = null;
+        if (File.Exists(path))
+        {
+            var existingDef = RunnerTemplate.TryImport(path);
+            if (existingDef != null && string.Equals(existingDef.Name, def.Name, StringComparison.OrdinalIgnoreCase)
+                && !IsDefaultPresetName(existingDef.Name))
+            {
+                isUpdate = true;
+                existingAlias = existingDef.Alias;
+            }
+            else
+            {
+                var detail = existingDef != null && IsDefaultPresetName(existingDef.Name)
+                    ? $"\n\n'{path}' is a default preset ('{existingDef.Name}')."
+                    : existingDef != null
+                        ? $"\n\n'{path}' is already a different runner ('{existingDef.Name}')."
+                        : "";
+                MessageBox.Show($"'{path}' already exists and cannot be overwritten.{detail}\n\nChoose a new runner name so this runner gets its own file.", "Runner Studio");
+                return;
+            }
+        }
+        // One alias per runner preset: never steal another row's wire id. A
+        // custom variant of e.g. glimmer15 aliases from its name
+        // (muse-glimmer-1-5-30b-65k), not the shared artifact id, so the
+        // default row and this variant coexist in the model table and in
+        // connector provider tables (keyed by id). Suffix -2, -3, ... only
+        // when two different runners normalize to the same alias. An update
+        // keeps the alias stored in the file it replaces.
+        ReadGridToStore();
+        var baseAlias = !string.IsNullOrWhiteSpace(existingAlias) ? existingAlias! : Presets.AliasOf(def, ReadSettingsRoot());
+        var wire = baseAlias;
+        for (var n = 2; _store.Models.Any(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase) &&
+                                               !string.Equals(m.RunnerPath, path, StringComparison.OrdinalIgnoreCase)); n++)
+            wire = $"{baseAlias}-{n}";
+        def.Alias = wire; // embed in NRDEF so re-import / Connectors reuse it
         File.WriteAllText(path, RunnerTemplate.Generate(def, ReadSettingsRoot()));
-        Log($"Saved runner: {path}");
+        Log(isUpdate ? $"Updated runner: {path}" : $"Saved runner: {path}");
 
-        var wire = Presets.WireIdOf(def);
+        var artifactId = Presets.WireIdOf(def);
         if (_addToModelsChk.Checked && !string.IsNullOrWhiteSpace(wire))
         {
-            ReadGridToStore();
-            var existing = _store.Models.FirstOrDefault(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase));
+            // Prefer the row for this file (an update), else the row for this alias.
+            var existing = _store.Models.FirstOrDefault(m => string.Equals(m.RunnerPath, path, StringComparison.OrdinalIgnoreCase))
+                           ?? _store.Models.FirstOrDefault(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase));
             if (existing == null)
                 _store.Models.Add(new ModelEntry { Name = def.Name, WireId = wire, RunnerPath = path, Enabled = true, StandardGenerated = true });
-            else { existing.RunnerPath = path; existing.Name = def.Name; }
+            else { existing.RunnerPath = path; existing.Name = def.Name; existing.WireId = wire; }
             Store.Save(_store);
             SyncModelsUi();
-            Log($"Model table updated: {wire} -> {fileName}");
+            if (_connModels != null) RefreshConnectorModels();
+            Log($"Model table updated: {wire} -> {fileName}" +
+                (string.Equals(wire, artifactId, StringComparison.OrdinalIgnoreCase) ? "" : $" (alias of artifact id '{artifactId}')"));
         }
+        // Renamed while editing a loaded preset: the old file (and its row)
+        // would otherwise linger as a second preset for the same runner.
+        if (!string.IsNullOrWhiteSpace(_loadedPresetPath)
+            && !string.Equals(_loadedPresetPath, path, StringComparison.OrdinalIgnoreCase)
+            && File.Exists(_loadedPresetPath)
+            && RunnerTemplate.TryImport(_loadedPresetPath) is { } oldDef
+            && !string.Equals(oldDef.Name, def.Name, StringComparison.OrdinalIgnoreCase))
+        {
+            try { File.Delete(_loadedPresetPath); } catch (Exception ex) { Log($"Could not remove old runner file {_loadedPresetPath}: {ex.Message}"); }
+            if (_store.Models.RemoveAll(m => string.Equals(m.RunnerPath, _loadedPresetPath, StringComparison.OrdinalIgnoreCase)) > 0)
+            {
+                Store.Save(_store); SyncModelsUi();
+                if (_connModels != null) RefreshConnectorModels();
+            }
+            Log($"Renamed preset: removed old '{oldDef.Name}' ({Path.GetFileName(_loadedPresetPath)}).");
+        }
+        _loadedPresetPath = path;
         if (_shortcutChk.Checked) CreateShortcut(path);
-        MessageBox.Show($"Runner saved:\n{path}\n\nWire model-id: {wire}", "Runner Studio");
+        // Make the (new or updated) custom preset selectable right away.
+        RefreshPresetList(def.Name);
+        var header = isUpdate ? "Runner updated:" : "Runner saved:";
+        MessageBox.Show($"{header}\n{path}\n\nWire model-id (alias): {wire}" +
+            (string.Equals(wire, artifactId, StringComparison.OrdinalIgnoreCase)
+                ? ""
+                : $"\nServer / run.bat id: {artifactId} (shared by all runners of this artifact)"), "Runner Studio");
+    }
+
+    private void DeletePresetFromStudio()
+    {
+        var name = _presetCombo?.Text.Trim() ?? "";
+        if (string.IsNullOrWhiteSpace(name) || name == "(custom / blank)")
+        {
+            MessageBox.Show("Select a saved custom preset from \"2. Start from preset\" first, then Delete preset.", "Runner Studio");
+            return;
+        }
+        if (IsDefaultPresetName(name))
+        {
+            MessageBox.Show($"'{name}' is a built-in default preset and cannot be deleted.\n\nDefaults are regenerated from NInfer's settings on startup; delete a custom preset you created instead.", "Runner Studio");
+            return;
+        }
+        var saved = SavedPresets().FirstOrDefault(s => string.Equals(s.Def.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (saved.Def == null)
+        {
+            MessageBox.Show($"'{name}' is not a saved custom preset (no NRDEF .bat with that name in {_studioSaveTxt.Text}).\n\nSave it first, then delete it from the preset list.", "Runner Studio");
+            return;
+        }
+        if (MessageBox.Show($"Delete preset '{name}'?\n\nThis deletes:\n{saved.Path}\nand removes its model-table row(s).\nThe artifact (.ninfer) and other presets are kept.", "Delete preset", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        try { File.Delete(saved.Path); Log($"Deleted preset: {saved.Path}"); }
+        catch (Exception ex) { MessageBox.Show($"Could not delete {saved.Path}: {ex.Message}", "Delete preset"); return; }
+        // Drop its desktop shortcut (CreateShortcut names it after the file).
+        try
+        {
+            var shortcut = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Desktop), Path.GetFileNameWithoutExtension(saved.Path) + ".lnk");
+            if (File.Exists(shortcut)) File.Delete(shortcut);
+        }
+        catch { /* shortcut is optional */ }
+        ReadGridToStore();
+        if (_store.Models.RemoveAll(m => string.Equals(m.RunnerPath, saved.Path, StringComparison.OrdinalIgnoreCase)) > 0)
+        {
+            Store.Save(_store);
+            SyncModelsUi();
+            if (_connModels != null) RefreshConnectorModels();
+        }
+        if (string.Equals(_loadedPresetPath, saved.Path, StringComparison.OrdinalIgnoreCase)) _loadedPresetPath = "";
+        RefreshPresetList("(custom / blank)");
+        _studioIsDefault = false;
+        SetStudioLocked(false);
+        UpdatePreview();
     }
 
     private void ImportBat()
@@ -1928,7 +2313,7 @@ public sealed class MainForm : Form
         if (d.ShowDialog() != DialogResult.OK) return;
         var def = RunnerTemplate.TryImport(d.FileName);
         if (def == null) { MessageBox.Show("This .bat was not generated by Runner Studio (no NRDEF block), so its parameters can't be imported.\nUse it as-is via the model table's runner path.", "Runner Studio"); return; }
-        ApplyDefinition(def);
+        ApplyDefinition(def, d.FileName);
         Log($"Imported runner definition from {d.FileName}");
     }
 

@@ -284,18 +284,23 @@ public static class Connectors
     // ---------- discovery: presets (canonical wire id + context) ----------
 
     /// <summary>
-    /// List all presets so connectors get the correct wire id and context length
-    /// (presets carry the authoritative settings). Custom/local .ninfer files that
-    /// are not a known preset are listed too (no preset context available).
+    /// List one entry per runner preset so connectors get the correct alias
+    /// (client model id) and context length. A model can have several runners
+    /// (e.g. glimmer15 at 52K and at 65K): each gets its own alias, so
+    /// provider model tables keyed by id can list them side by side instead
+    /// of collapsing onto the shared artifact id. Built-in defaults first,
+    /// then saved user presets (NRDEF .bat files), then local .ninfer files
+    /// and model-table rows not already covered.
     /// </summary>
-    public static List<ConnectorModel> Discover(string ninferRoot, IEnumerable<ModelEntry> storeModels)
+    public static List<ConnectorModel> Discover(string ninferRoot, IEnumerable<ModelEntry> storeModels, string? saveRunnersFolder = null)
     {
         var result = new List<ConnectorModel>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var presets = new List<RunnerDefinition>();
         try { presets = Presets.All(ninferRoot); } catch { }
 
-        // Presets first: they carry the canonical wire id + context length.
+        // Built-in presets first: canonical wire id + context length.
         foreach (var p in presets)
         {
             var wire = Presets.WireIdOf(p);
@@ -305,6 +310,25 @@ public static class Connectors
             var ctx = p.Context > 0 ? p.Context : (p.KvCapacity > 0 ? p.KvCapacity : 131072);
             result.Add(new ConnectorModel(p.Name, wire, ctx, "preset"));
         }
+
+        // Saved user runner presets: one entry per .bat, keyed by its own
+        // alias (stored in NRDEF, or derived from the runner name). Files
+        // carrying a built-in preset's name are the defaults above.
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(saveRunnersFolder) && Directory.Exists(saveRunnersFolder))
+                foreach (var bat in Directory.EnumerateFiles(saveRunnersFolder, "*.bat").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (RunnerTemplate.TryImport(bat) is not { } def || string.IsNullOrWhiteSpace(def.Name)) continue;
+                    seenPaths.Add(bat);
+                    if (presets.Any(p => string.Equals(p.Name, def.Name, StringComparison.OrdinalIgnoreCase))) continue;
+                    var alias = Presets.AliasOf(def, ninferRoot);
+                    if (string.IsNullOrWhiteSpace(alias) || !seen.Add(alias)) continue;
+                    var ctx = def.Context > 0 ? def.Context : (def.KvCapacity > 0 ? def.KvCapacity : 0);
+                    result.Add(new ConnectorModel(def.Name, alias, ctx, "runner"));
+                }
+        }
+        catch { }
 
         // Also surface any custom/local .ninfer not covered by a preset (context unknown).
         try
@@ -321,8 +345,11 @@ public static class Connectors
         catch { }
 
         // Then any enabled DB entries not already covered (custom wire ids).
+        // Skip rows whose runner file was already listed as a "runner" above —
+        // its alias (with context) is authoritative over the row's wire id.
         foreach (var m in storeModels.Where(m => m.Enabled && !string.IsNullOrWhiteSpace(m.WireId)))
         {
+            if (!string.IsNullOrWhiteSpace(m.RunnerPath) && seenPaths.Contains(m.RunnerPath)) continue;
             var wire = m.WireId.Trim();
             if (!seen.Add(wire)) continue;
             var name = string.IsNullOrWhiteSpace(m.Name) ? wire : m.Name;

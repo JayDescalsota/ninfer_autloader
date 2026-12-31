@@ -7,9 +7,11 @@ using System.Text.Json;
 namespace NInferAutorun;
 
 /// <summary>
-/// TCP HTTP proxy in front of NInfer. Inspects the requested "model", launches the
-/// mapped runner when the loaded server does not match, then streams the request
-/// through to the internal NInfer port unchanged.
+/// TCP HTTP proxy in front of NInfer. Inspects the requested "model" — a runner
+/// preset's alias (wire id), unique per runner even when several runners share
+/// one artifact — launches the mapped runner when the loaded server does not
+/// match, then streams the request through (rewriting the model to the
+/// server-reported id) to the internal NInfer port.
 /// </summary>
 public sealed class ProxyEngine
 {
@@ -24,7 +26,29 @@ public sealed class ProxyEngine
     private readonly object _loadSync = new();
     private Task<string?>? _loadTask; // in-flight LoadCoreAsync, joined by concurrent same-model requests
     private string _loadWire = "";
-    private DateTime _lastSwitchUtc = DateTime.MinValue; // last completed load by us; cooldown measured from here (only touched under _loadLock)
+    private DateTime _lastSwitchUtc = DateTime.MinValue; // last model switch (cooldown anchor)
+    // Fingerprint of the runner file last spawned by this process. --max-context
+    // is a startup flag, so a runner edited since the spawn (e.g. only its
+    // context changed) must restart the server even for the same wire id.
+    private bool _hasSpawnedRunner;
+    private string _spawnedWire = "";
+    private string _spawnedRunnerPath = "";
+    private DateTime _spawnedRunnerWriteUtc;
+    private long _spawnedRunnerLength;
+
+    private bool RunnerFileChanged(string wireId, string runnerPath)
+    {
+        if (!_hasSpawnedRunner) return false;
+        if (!string.Equals(_spawnedWire, wireId, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_spawnedRunnerPath, runnerPath, StringComparison.OrdinalIgnoreCase))
+            return true;
+        try
+        {
+            var fi = new FileInfo(runnerPath);
+            return fi.Exists && (fi.LastWriteTimeUtc != _spawnedRunnerWriteUtc || fi.Length != _spawnedRunnerLength);
+        }
+        catch { return false; }
+    }
 
     public bool IsListening { get; private set; }
     public string LoadedWireId { get; private set; } = "";
@@ -131,7 +155,7 @@ public sealed class ProxyEngine
     }
 
     /// <summary>Ensures the server for wireId is loaded. Returns null on success, error text on failure.</summary>
-    public async Task<string?> EnsureLoadedAsync(string wireId, bool bypassCooldown = false)
+    public async Task<string?> EnsureLoadedAsync(string wireId, bool bypassCooldown = false, bool forceReload = false)
     {
         var store = _store();
         var s = store.Settings;
@@ -139,8 +163,13 @@ public sealed class ProxyEngine
         if (entry == null)
             return $"unknown model '{wireId}'. Known: {string.Join(", ", store.Models.Where(m => m.Enabled).Select(m => m.WireId))}";
 
+        // A changed runner file (or an explicit manual reload) invalidates the
+        // fast paths below: startup flags such as --max-context only take
+        // effect when the server process restarts.
+        var staleRunner = forceReload || RunnerFileChanged(wireId, entry.RunnerPath);
+
         var probe = await ProbeAsync(s.InternalPort);
-        if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
+        if (!staleRunner && probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
         {
             LoadedServerId = probe.Id;
             if (!string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)) { LoadedWireId = wireId; RaiseState(); }
@@ -149,7 +178,7 @@ public sealed class ProxyEngine
         // Probe timed out because the server is busy serving and we last loaded
         // this model: forward instead of reloading. (A busy probe used to read
         // as "" and trigger a reload of the model already serving.)
-        if (probe.State == ProbeState.Busy && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
+        if (!staleRunner && probe.State == ProbeState.Busy && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
             return null;
         if (probe.State == ProbeState.Loading && string.Equals(LoadingTarget, wireId, StringComparison.OrdinalIgnoreCase))
         {
@@ -167,28 +196,29 @@ public sealed class ProxyEngine
             else
             {
                 _loadWire = wireId;
-                _loadTask = LoadCoreAsync(wireId, entry, s, bypassCooldown);
+                _loadTask = LoadCoreAsync(wireId, entry, s, bypassCooldown, forceReload);
                 task = _loadTask;
             }
         }
         return await task;
     }
 
-    private async Task<string?> LoadCoreAsync(string wireId, ModelEntry entry, AppSettings s, bool bypassCooldown)
+    private async Task<string?> LoadCoreAsync(string wireId, ModelEntry entry, AppSettings s, bool bypassCooldown, bool forceReload = false)
     {
         await _loadLock.WaitAsync();
         try
         {
+            var staleRunner = forceReload || RunnerFileChanged(wireId, entry.RunnerPath);
             // Re-check inside the lock: another request may have loaded it meanwhile.
             var probe = await ProbeAsync(s.InternalPort);
             string current;
-            if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
+            if (!staleRunner && probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
                 LoadedServerId = probe.Id;
                 LoadedWireId = wireId; RaiseState();
                 return null;
             }
-            if (probe.State == ProbeState.Busy && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
+            if (!staleRunner && probe.State == ProbeState.Busy && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
                 return null;
             if (probe.State == ProbeState.Loading)
             {
@@ -208,19 +238,20 @@ public sealed class ProxyEngine
                 _log($"Waiting for {_inFlight} in-flight request(s) to finish before switching to '{wireId}'...");
                 await Task.Delay(500);
                 current = await GetInternalModelIdAsync(s.InternalPort);
-                if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
+                if (!staleRunner && !string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
                 { LoadedServerId = current; LoadedWireId = wireId; RaiseState(); return null; }
             }
 
             // Final recheck after the drain: never reload the model already serving
-            // (the drain wait can outlast the deadline on long generations).
+            // (the drain wait can outlast the deadline on long generations),
+            // unless the runner file changed / a reload was forced.
             current = await GetInternalModelIdAsync(s.InternalPort);
-            if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
+            if (!staleRunner && !string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
                 LoadedServerId = current; LoadedWireId = wireId; RaiseState();
                 return null;
             }
-            if (string.IsNullOrEmpty(current) && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
+            if (!staleRunner && string.IsNullOrEmpty(current) && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
             {
                 var probeNow = await ProbeAsync(s.InternalPort);
                 if (probeNow.State is ProbeState.Loading or ProbeState.Busy) return null;
@@ -244,6 +275,17 @@ public sealed class ProxyEngine
 
             if (!File.Exists(entry.RunnerPath))
                 return $"runner not found for '{wireId}': {entry.RunnerPath}";
+
+            try
+            {
+                var fi = new FileInfo(entry.RunnerPath);
+                _hasSpawnedRunner = true;
+                _spawnedWire = wireId;
+                _spawnedRunnerPath = entry.RunnerPath;
+                _spawnedRunnerWriteUtc = fi.LastWriteTimeUtc;
+                _spawnedRunnerLength = fi.Length;
+            }
+            catch { }
 
             LoadingTarget = wireId; RaiseState();
             _log($"Loading '{wireId}' via {Path.GetFileName(entry.RunnerPath)} (currently: {(string.IsNullOrEmpty(current) ? "none" : current)}) ...");

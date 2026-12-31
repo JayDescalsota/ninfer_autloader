@@ -94,6 +94,11 @@ public sealed class RunnerDefinition
     public List<string> ExtraEnv { get; set; } = new(); // runbat mode, KEY=VALUE lines
     public string SuggestedFileName { get; set; } = "";
     public bool Custom { get; set; } // true = separate user artifact (a local conversion), editable; false = upstream default, locked
+    /// <summary>Client-facing model id (wire id) for *this runner preset* — unique per
+    /// runner, unlike ServerModelId / ModelKey, which every runner of the same
+    /// artifact shares. "" = derive via <see cref="Presets.AliasOf"/> (canonical
+    /// id for built-in defaults, name-derived slug for user presets).</summary>
+    public string Alias { get; set; } = "";
 }
 
 public static class RunnerTemplate
@@ -148,9 +153,12 @@ public static class RunnerTemplate
             if (!string.IsNullOrWhiteSpace(d.DirectProfile)) serve.Add($"--profile {d.DirectProfile}");
             if (d.Concurrency > 0) serve.Add($"--max-concurrency {d.Concurrency}");
             if (d.Context > 0) serve.Add($"--max-context {d.Context}");
+            // Clamp fit floor to context: the server rejects --fit-context > --max-context.
+            var fitForServe = d.FitContext > 0 ? d.FitContext : 0;
+            if (d.Context > 0 && fitForServe > d.Context) fitForServe = d.Context;
             if (d.KvCapacity > 0) serve.Add($"--kv-capacity {d.KvCapacity}");
             else if (d.Context > 0) serve.Add($"--kv-capacity {d.Context}");
-            if (d.FitContext > 0) serve.Add($"--fit-context {d.FitContext}");
+            if (fitForServe > 0) serve.Add($"--fit-context {fitForServe}");
             if (!string.IsNullOrWhiteSpace(d.KvDtype)) serve.Add($"--kv-dtype {d.KvDtype}");
             if (!string.IsNullOrWhiteSpace(d.Spec)) serve.Add($"--spec {d.Spec}");
             if (!string.IsNullOrWhiteSpace(d.DraftModelPath)) serve.Add("--draft-model \"%DRAFTER%\"");
@@ -174,8 +182,16 @@ public static class RunnerTemplate
             // caller's environment cannot leak into run.bat (it passes any defined var).
             void Env(string name, string val) { sb.AppendLine(string.IsNullOrWhiteSpace(val) ? $"set \"{name}=\"" : $"set \"{name}={val}\""); }
             void EnvN(string name, int val) { sb.AppendLine(val > 0 ? $"set \"{name}={val}\"" : $"set \"{name}=\""); }
+            // run.bat defaults NINFER_VRAM_HEADROOM_MIB to 1229 when unset, and
+            // the server fatals on --vram-headroom-mib without --fit-context.
+            // A pinned context therefore needs a fit floor: default it to the
+            // context itself (no shrinking below the requested size) unless the
+            // definition asks for a lower floor. Never exceed --max-context
+            // (the server rejects --fit-context > --max-context).
+            var effectiveFit = d.FitContext > 0 ? d.FitContext : (d.Context > 0 ? d.Context : 0);
+            if (d.Context > 0 && effectiveFit > d.Context) effectiveFit = d.Context;
             EnvN("NINFER_CONTEXT", d.Context);
-            EnvN("NINFER_FIT_CONTEXT", d.FitContext);
+            EnvN("NINFER_FIT_CONTEXT", effectiveFit);
             Env("NINFER_KV_DTYPE", d.KvDtype);
             Env("NINFER_SPEC", d.Spec);
             EnvN("NINFER_DRAFT_TOKENS", d.DraftTokens);
@@ -223,6 +239,22 @@ public static class RunnerTemplate
         var bad = Path.GetInvalidFileNameChars();
         var s = new string(name.Select(c => bad.Contains(c) || c == ' ' ? '-' : c).ToArray()).Trim('-').ToLowerInvariant();
         return s.Length == 0 ? "runner" : s;
+    }
+
+    /// <summary>Alias (client model id) derived from a runner name: lowercased,
+    /// every run of non-alphanumeric characters collapsed to a single "-".
+    /// E.g. "Muse Glimmer 1.5 30B 65K" -> "muse-glimmer-1-5-30b-65k".
+    /// Two runners of the same artifact get different aliases because their
+    /// names differ, so provider model tables (keyed by id) never collide.</summary>
+    public static string AliasSlug(string name)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var c in (name ?? "").Trim())
+        {
+            if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            else if (sb.Length > 0 && sb[^1] != '-') sb.Append('-');
+        }
+        return sb.ToString().TrimEnd('-');
     }
 
     /// <summary>Runner file name derived from the runner name: lowercased, with
@@ -299,7 +331,7 @@ public static class Presets
             Name = "Qwen3.8-27B NVFP4 QAD", Mode = "runbat", ModelKey = "qwen38-27b-qad",
             ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b_nvfp4_qad.ninfer"),
             DownloadName = "qwen38-27b-qad",
-            Context = 262144,
+            Context = 262144, FitContext = 262144,
             SuggestedFileName = "run-qwen38-27b-qad.bat",
         },
         new RunnerDefinition {
@@ -330,7 +362,11 @@ public static class Presets
             Name = "Muse Glimmer 1.5 30B", Mode = "runbat", ModelKey = "glimmer15",
             ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
             DownloadName = "glimmer15",
-            Context = 201728,
+            // Default to the tuned/auto-fit context (52k). FitContext is set so
+            // run.bat's default --vram-headroom-mib (1229) has a valid
+            // --fit-context to pair with (the server rejects vram-headroom-mib
+            // without --fit-context).
+            Context = 52224, FitContext = 52224,
             SuggestedFileName = "run-glimmer15.bat",
         },
         new RunnerDefinition {
@@ -342,6 +378,8 @@ public static class Presets
     };
 
     /// Wire id a preset's runner will report (run.bat keys default to artifact ids).
+    /// This is the *artifact's* id, shared by every runner preset built on it:
+    /// two glimmer15 runners (52K and 65K) both report it.
     public static string WireIdOf(RunnerDefinition d) => d.Mode switch
     {
         _ when !string.IsNullOrWhiteSpace(d.ServerModelId) => d.ServerModelId,
@@ -349,6 +387,48 @@ public static class Presets
         _ when d.ModelKey == "qwen36-35b-a3b" => "qwen3.6-35b-a3b",
         _ => d.ModelKey,
     };
+
+    /// <summary>True when <paramref name="d"/> carries a built-in preset's name,
+    /// i.e. it is that default preset (not a user variant of it).</summary>
+    public static bool IsDefaultPreset(RunnerDefinition d, string root)
+        => !string.IsNullOrWhiteSpace(d.Name) &&
+           All(root).Any(p => !p.Custom && string.Equals(p.Name, d.Name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Client-facing model id (alias) for one runner preset. Unique per runner so
+    /// a provider's <c>models</c> table (keyed by id, e.g. OpenCode) can list
+    /// several runners of the same artifact: built-in defaults keep their
+    /// canonical <see cref="WireIdOf"/> (glimmer15, qwen3.8-27b, ...), while a
+    /// user preset gets a slug of its runner name ("Muse Glimmer 1.5 30B 65K"
+    /// -> muse-glimmer-1-5-30b-65k). An explicit <see cref="RunnerDefinition.Alias"/>
+    /// always wins. The proxy routes on the alias, then rewrites the request to
+    /// the server-reported id, so the alias need not equal the server's id.
+    /// </summary>
+    public static string AliasOf(RunnerDefinition d, string root)
+    {
+        if (!string.IsNullOrWhiteSpace(d.Alias)) return d.Alias.Trim();
+        if (IsDefaultPreset(d, root))
+        {
+            var wire = WireIdOf(d);
+            if (!string.IsNullOrWhiteSpace(wire)) return wire;
+        }
+        var slug = RunnerTemplate.AliasSlug(d.Name);
+        if (!string.IsNullOrWhiteSpace(slug)) return slug;
+        return WireIdOf(d);
+    }
+
+    /// <summary>True when two definitions differ in any field that changes how the runner launches.</summary>
+    private static bool LaunchFieldsDiffer(RunnerDefinition a, RunnerDefinition b) =>
+        a.Mode != b.Mode || a.ModelKey != b.ModelKey || a.Profile != b.Profile ||
+        a.ArtifactPath != b.ArtifactPath || a.DownloadName != b.DownloadName ||
+        a.ServerModelId != b.ServerModelId || a.Host != b.Host || a.StandalonePort != b.StandalonePort ||
+        a.Context != b.Context || a.FitContext != b.FitContext || a.KvCapacity != b.KvCapacity ||
+        a.KvDtype != b.KvDtype || a.Spec != b.Spec || a.DraftTokens != b.DraftTokens ||
+        a.PrefillChunk != b.PrefillChunk || a.Concurrency != b.Concurrency ||
+        a.HostContextMib != b.HostContextMib || a.VramHeadroomMib != b.VramHeadroomMib ||
+        a.Vision != b.Vision || a.VisionResidency != b.VisionResidency ||
+        a.DraftModelPath != b.DraftModelPath || a.DirectProfile != b.DirectProfile ||
+        a.ExtraFlags != b.ExtraFlags || !a.ExtraEnv.SequenceEqual(b.ExtraEnv);
 
     /// Generate standardized copies for all presets (missing files only) and
     /// add any missing model entries. Returns generated bat paths.
@@ -366,8 +446,44 @@ public static class Presets
                 made.Add(bat);
                 log($"Generated standard runner: {bat}");
             }
+            else if (RunnerTemplate.TryImport(bat) is not { } existing || LaunchFieldsDiffer(existing, preset))
+            {
+                // Stale copy from before a preset changed (e.g. Glimmer's
+                // context was 0, so the server fell back to 52224). Regenerate
+                // so the next spawn actually picks up the current preset.
+                File.WriteAllText(bat, RunnerTemplate.Generate(preset, root));
+                made.Add(bat);
+                log($"Regenerated stale standard runner: {bat}");
+            }
+            // Reconcile by runner file, not just by wire id: a user variant saved
+            // before aliases existed may hold this preset's wire id while pointing
+            // at its own .bat. Re-alias that row from its definition and still
+            // add the default row, so the default is never shadowed/lost.
             var wire = WireIdOf(preset);
-            if (!store.Models.Any(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase)))
+            var byPath = store.Models.FirstOrDefault(m => string.Equals(m.RunnerPath, bat, StringComparison.OrdinalIgnoreCase));
+            var addDefaultRow = byPath == null;
+            if (addDefaultRow)
+            {
+                var byWire = store.Models.FirstOrDefault(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase));
+                if (byWire != null && RunnerTemplate.TryImport(byWire.RunnerPath) is { } heldBy && !IsDefaultPreset(heldBy, root))
+                {
+                    var alias = AliasOf(heldBy, root);
+                    if (!string.IsNullOrWhiteSpace(alias) && !string.Equals(alias, wire, StringComparison.OrdinalIgnoreCase))
+                    {
+                        byWire.WireId = alias;
+                        log($"Re-aliased custom runner '{heldBy.Name}' to '{alias}' (was '{wire}'), freeing the default preset's id.");
+                    }
+                    else addDefaultRow = false; // held by a default-named definition: treat it as this preset's row
+                }
+                else if (byWire != null)
+                {
+                    // Same wire, different file, but the held definition is the
+                    // default itself (e.g. moved): point the row at the preset file.
+                    byWire.RunnerPath = bat; byWire.Name = preset.Name; byWire.StandardGenerated = true;
+                    addDefaultRow = false;
+                }
+            }
+            if (addDefaultRow)
             {
                 store.Models.Add(new ModelEntry { Name = preset.Name, WireId = wire, RunnerPath = bat, Enabled = true, StandardGenerated = true });
                 log($"Added model mapping: {wire} -> {preset.SuggestedFileName}");
