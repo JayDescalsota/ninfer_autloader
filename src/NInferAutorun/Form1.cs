@@ -1060,7 +1060,7 @@ public sealed class MainForm : Form
         layout.Controls.Add(_connInfoLbl, 0, 1);
         layout.SetColumnSpan(_connInfoLbl, 2);
 
-        _connModels = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
+        _connModels = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false, HorizontalScrollbar = true };
         // ItemCheck fires before the checked state updates; defer so the preview
         // reflects the new selection (otherwise the last-unchecked item "sticks").
         _connModels.ItemCheck += (_, _) =>

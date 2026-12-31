@@ -5,7 +5,12 @@ using System.Text.RegularExpressions;
 namespace NInferAutorun;
 
 /// <summary>One switchable model, as seen by an IDE connector.</summary>
-public sealed record ConnectorModel(string DisplayName, string WireId, int ContextTokens, string Source);
+public sealed record ConnectorModel(string DisplayName, string WireId, int ContextTokens, string Source)
+{
+    public override string ToString() => ContextTokens > 0
+        ? $"{DisplayName}  [{WireId}]  ctx {ContextTokens}"
+        : $"{DisplayName}  [{WireId}]";
+}
 
 public enum ConnectorKind { Json, Yaml, Toml, Gui }
 
@@ -293,7 +298,10 @@ public static class Connectors
         {
             var wire = Presets.WireIdOf(p);
             if (string.IsNullOrWhiteSpace(wire) || !seen.Add(wire)) continue;
-            result.Add(new ConnectorModel(p.Name, wire, p.Context, "preset"));
+            // Some run.bat/profile-tuned presets leave Context at 0 (server decides).
+            // Connectors still need a declared context window; fall back to a sensible default.
+            var ctx = p.Context > 0 ? p.Context : (p.KvCapacity > 0 ? p.KvCapacity : 131072);
+            result.Add(new ConnectorModel(p.Name, wire, ctx, "preset"));
         }
 
         // Also surface any custom/local .ninfer not covered by a preset (context unknown).
