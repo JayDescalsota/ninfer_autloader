@@ -139,9 +139,9 @@ public sealed class ProxyEngine
             return $"unknown model '{wireId}'. Known: {string.Join(", ", store.Models.Where(m => m.Enabled).Select(m => m.WireId))}";
 
         var probe = await ProbeAsync(s.InternalPort);
-        if (probe.State == ProbeState.Ok && string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase))
+        if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
         {
-            if (probe.Id != LoadedWireId) { LoadedWireId = probe.Id; RaiseState(); }
+            if (!string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)) { LoadedWireId = wireId; RaiseState(); }
             return null;
         }
         // Probe timed out because the server is busy serving and we last loaded
@@ -180,9 +180,9 @@ public sealed class ProxyEngine
             // Re-check inside the lock: another request may have loaded it meanwhile.
             var probe = await ProbeAsync(s.InternalPort);
             string current;
-            if (probe.State == ProbeState.Ok && string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase))
+            if (probe.State == ProbeState.Ok && (string.Equals(probe.Id, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
-                LoadedWireId = probe.Id; RaiseState();
+                LoadedWireId = wireId; RaiseState();
                 return null;
             }
             if (probe.State == ProbeState.Busy && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
@@ -205,15 +205,16 @@ public sealed class ProxyEngine
                 _log($"Waiting for {_inFlight} in-flight request(s) to finish before switching to '{wireId}'...");
                 await Task.Delay(500);
                 current = await GetInternalModelIdAsync(s.InternalPort);
-                if (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase)) return null;
+                if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
+                { LoadedWireId = wireId; RaiseState(); return null; }
             }
 
             // Final recheck after the drain: never reload the model already serving
             // (the drain wait can outlast the deadline on long generations).
             current = await GetInternalModelIdAsync(s.InternalPort);
-            if (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(current) && (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase) || string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase)))
             {
-                LoadedWireId = current; RaiseState();
+                LoadedWireId = wireId; RaiseState();
                 return null;
             }
             if (string.IsNullOrEmpty(current) && string.Equals(LoadedWireId, wireId, StringComparison.OrdinalIgnoreCase))
@@ -265,47 +266,51 @@ public sealed class ProxyEngine
 
             var logPath = Path.Combine(s.SaveRunnersFolder, "..", "autorun", $"runner-{RunnerTemplate.Slug(wireId)}.log");
             Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-            var logWriter = new StreamWriter(logPath, append: true) { AutoFlush = true };
-            logWriter.WriteLine($"--- {DateTime.Now:yyyy-MM-dd HH:mm:ss} launching {entry.RunnerPath} for {wireId}");
-
-            _spawnedRunner = new Process { StartInfo = psi };
-            _spawnedRunner.OutputDataReceived += (_, e) => { if (e.Data != null) { _log($"[{wireId}] {e.Data}"); logWriter.WriteLine(e.Data); } };
-            _spawnedRunner.ErrorDataReceived += (_, e) => { if (e.Data != null) { _log($"[{wireId}] {e.Data}"); logWriter.WriteLine(e.Data); } };
-            _spawnedRunner.Start();
-            try { _spawnedRunner.StandardInput.Close(); } catch { } // EOF: a runner stuck on `pause` after failure exits instead of hanging
-            _spawnedRunner.BeginOutputReadLine();
-            _spawnedRunner.BeginErrorReadLine();
-
-            var deadline = DateTime.UtcNow.AddSeconds(Math.Max(10, s.LoadTimeoutSeconds));
-            while (DateTime.UtcNow < deadline)
+            using (var logWriter = new StreamWriter(logPath, append: true) { AutoFlush = true })
             {
-                await Task.Delay(1000);
-                current = await GetInternalModelIdAsync(s.InternalPort);
-                if (string.Equals(current, wireId, StringComparison.OrdinalIgnoreCase))
+                logWriter.WriteLine($"--- {DateTime.Now:yyyy-MM-dd HH:mm:ss} launching {entry.RunnerPath} for {wireId}");
+
+                _spawnedRunner = new Process { StartInfo = psi };
+                _spawnedRunner.OutputDataReceived += (_, e) => { if (e.Data != null) { _log($"[{wireId}] {e.Data}"); try { logWriter.WriteLine(e.Data); } catch { } } };
+                _spawnedRunner.ErrorDataReceived += (_, e) => { if (e.Data != null) { _log($"[{wireId}] {e.Data}"); try { logWriter.WriteLine(e.Data); } catch { } } };
+                _spawnedRunner.Start();
+                try { _spawnedRunner.StandardInput.Close(); } catch { } // EOF: a runner stuck on `pause` after failure exits instead of hanging
+                _spawnedRunner.BeginOutputReadLine();
+                _spawnedRunner.BeginErrorReadLine();
+
+                var deadline = DateTime.UtcNow.AddSeconds(Math.Max(10, s.LoadTimeoutSeconds));
+                while (DateTime.UtcNow < deadline)
                 {
-                    LoadedWireId = current;
-                    LoadingTarget = "";
-                    _lastSwitchUtc = DateTime.UtcNow;
-                    RaiseState();
-                    _log($"Loaded '{wireId}'.");
-                    return null;
+                    await Task.Delay(1000);
+                    current = await GetInternalModelIdAsync(s.InternalPort);
+                    if (!string.IsNullOrEmpty(current))
+                    {
+                        // Server is up. Accept it: the reported id can differ from our wire id
+                        // (e.g. glimmer15 reports "Muse-Glimmer-1.5-30B-NInfer-3090").
+                        LoadedWireId = wireId;
+                        LoadingTarget = "";
+                        _lastSwitchUtc = DateTime.UtcNow;
+                        RaiseState();
+                        _log($"Loaded '{wireId}' (server reports '{current}').");
+                        return null;
+                    }
+                    if (_spawnedRunner.HasExited)
+                    {
+                        // The runner bat ended without the server coming up: fail fast.
+                        // (cmd may exit right after spawning a detached child in exotic cases;
+                        // the models check above already had its chance this iteration.)
+                        var err = $"runner for '{wireId}' exited (code {_spawnedRunner.ExitCode}) before becoming ready. See {logPath}";
+                        _log(err);
+                        LoadingTarget = ""; RaiseState();
+                        return err;
+                    }
                 }
-                if (_spawnedRunner.HasExited)
-                {
-                    // The runner bat ended without the server coming up: fail fast.
-                    // (cmd may exit right after spawning a detached child in exotic cases;
-                    // the models check above already had its chance this iteration.)
-                    var err = $"runner for '{wireId}' exited (code {_spawnedRunner.ExitCode}) before becoming ready. See {logPath}";
-                    _log(err);
-                    LoadingTarget = ""; RaiseState();
-                    return err;
-                }
+                try { if (!_spawnedRunner.HasExited) _spawnedRunner.Kill(entireProcessTree: true); } catch { }
+                var timeoutErr = $"timed out after {s.LoadTimeoutSeconds}s loading '{wireId}'. See {logPath}";
+                _log(timeoutErr);
+                LoadingTarget = ""; RaiseState();
+                return timeoutErr;
             }
-            try { if (!_spawnedRunner.HasExited) _spawnedRunner.Kill(entireProcessTree: true); } catch { }
-            var timeoutErr = $"timed out after {s.LoadTimeoutSeconds}s loading '{wireId}'. See {logPath}";
-            _log(timeoutErr);
-            LoadingTarget = ""; RaiseState();
-            return timeoutErr;
         }
         catch (Exception ex)
         {

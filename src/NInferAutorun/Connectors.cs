@@ -8,8 +8,8 @@ namespace NInferAutorun;
 public sealed record ConnectorModel(string DisplayName, string WireId, int ContextTokens, string Source)
 {
     public override string ToString() => ContextTokens > 0
-        ? $"{DisplayName}  [{WireId}]  ctx {ContextTokens}"
-        : $"{DisplayName}  [{WireId}]";
+        ? $"{DisplayName}  |  model id: {WireId}  |  ctx: {ContextTokens}"
+        : $"{DisplayName}  |  model id: {WireId}";
 }
 
 public enum ConnectorKind { Json, Yaml, Toml, Gui }

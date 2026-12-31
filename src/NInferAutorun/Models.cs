@@ -284,6 +284,7 @@ public static class Presets
             Name = "Qwen3.8-27B NVFP4 QAD", Mode = "runbat", ModelKey = "qwen38-27b-qad",
             ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b_nvfp4_qad.ninfer"),
             DownloadName = "qwen38-27b-qad",
+            Context = 262144,
             SuggestedFileName = "run-qwen38-27b-qad.bat",
         },
         new RunnerDefinition {
@@ -314,6 +315,7 @@ public static class Presets
             Name = "Muse Glimmer 1.5 30B", Mode = "runbat", ModelKey = "glimmer15",
             ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
             DownloadName = "glimmer15",
+            Context = 201728,
             SuggestedFileName = "run-glimmer15.bat",
         },
         new RunnerDefinition {
