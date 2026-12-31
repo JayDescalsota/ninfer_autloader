@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -85,6 +88,7 @@ public sealed class MainForm : Form
     private CheckedListBox _connModels = null!;
     private TextBox _connPreview = null!;
     private Label _connResultLbl = null!;
+    private CheckBox _connNetworkChk = null!;
 
     // NInfer Web tab controls
     private WebView2? _web;
@@ -1055,6 +1059,9 @@ public sealed class MainForm : Form
         _connPathTxt = new TextBox { Width = 520, ReadOnly = true };
         top.Controls.Add(_connPathTxt);
         top.Controls.Add(Btn("Refresh models", (_, _) => RefreshConnectorModels(), 120));
+        _connNetworkChk = new CheckBox { Text = "Connect via network (use local IP)", AutoSize = true, Margin = new Padding(8, 8, 3, 3) };
+        _connNetworkChk.CheckedChanged += (_, _) => RefreshConnectorPreview();
+        top.Controls.Add(_connNetworkChk);
         layout.Controls.Add(top, 0, 0);
         layout.SetColumnSpan(top, 2);
 
@@ -1128,8 +1135,49 @@ public sealed class MainForm : Form
             _connInfoLbl.Text += exists ? "\nFile exists — Write merges into it, keeping other settings." : "\nFile does not exist yet — Write creates it.";
         }
         var models = CheckedConnectorModels();
+        var (v1, root) = ConnectorBaseUrls();
+        _connPreview.Text = def.Preview(models, v1, root);
+        if (_connNetworkChk.Checked)
+        {
+            var host = LocalIpAddress();
+            _connInfoLbl.Text += host == "127.0.0.1"
+                ? "\nNetwork mode: no LAN address found — falling back to 127.0.0.1."
+                : $"\nNetwork mode: base URL uses this PC's local IP ({host}). Make sure 'Bind on all interfaces' is on (Control tab) so other PCs can reach it.";
+        }
+    }
+
+    /// <summary>Base URLs for a connector: localhost by default, this PC's
+    /// local IP when "Connect via network" is checked (for use from other PCs).</summary>
+    private (string V1, string Root) ConnectorBaseUrls()
+    {
+        var host = (_connNetworkChk?.Checked ?? false) ? LocalIpAddress() : "127.0.0.1";
         var port = _store.Settings.ListenPort;
-        _connPreview.Text = def.Preview(models, $"http://127.0.0.1:{port}/v1", $"http://127.0.0.1:{port}");
+        return ($"http://{host}:{port}/v1", $"http://{host}:{port}");
+    }
+
+    /// <summary>First usable IPv4 address on an up Ethernet/Wireless interface
+    /// (skipping loopback and link-local 169.254.x); falls back to 127.0.0.1.</summary>
+    private static string LocalIpAddress()
+    {
+        try
+        {
+            foreach (var iface in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (iface.OperationalStatus != OperationalStatus.Up) continue;
+                if (iface.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) continue;
+                foreach (var addr in iface.GetIPProperties().UnicastAddresses)
+                {
+                    if (addr.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                    var ip = addr.Address;
+                    if (IPAddress.IsLoopback(ip) || ip.ToString().StartsWith("169.254.", StringComparison.Ordinal)) continue;
+                    return ip.ToString();
+                }
+            }
+            foreach (var addr in Dns.GetHostEntry(Dns.GetHostName()).AddressList)
+                if (addr.AddressFamily == AddressFamily.InterNetwork && !IPAddress.IsLoopback(addr)) return addr.ToString();
+        }
+        catch { /* fall through to localhost */ }
+        return "127.0.0.1";
     }
 
     private void WriteConnector()
@@ -1145,9 +1193,9 @@ public sealed class MainForm : Form
         {
             var models = CheckedConnectorModels();
             if (models.Count == 0) { _connResultLbl.Text = "Check at least one model first."; return; }
-            var port = _store.Settings.ListenPort;
+            var (v1, root) = ConnectorBaseUrls();
             var existing = File.Exists(def.ConfigPath) ? File.ReadAllText(def.ConfigPath) : "";
-            var written = def.Write(existing, models, $"http://127.0.0.1:{port}/v1", $"http://127.0.0.1:{port}");
+            var written = def.Write(existing, models, v1, root);
             Directory.CreateDirectory(Path.GetDirectoryName(def.ConfigPath)!);
             File.WriteAllText(def.ConfigPath, written);
             _connResultLbl.Text = $"Written {models.Count} model(s) to {def.ConfigPath}";
