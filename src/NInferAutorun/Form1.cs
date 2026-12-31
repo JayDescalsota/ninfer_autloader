@@ -720,13 +720,14 @@ public sealed class MainForm : Form
         _convSourceTxt.Dock = DockStyle.Fill; _convSourceTxt.MinimumSize = new Size(0, 0);
         srcBrowse.Controls.Add(_convSourceTxt); srcBrowse.Controls.Add(srcBtn);
         Row("Source folder / GGUF:", srcBrowse, 3);
+        Span(new Label { Text = "Note: converter input is a safetensors checkpoint (config.json + *.safetensors). GGUF works only with the *_gguf recipes.", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(3, 0, 3, 6) }, 4);
 
-        Header("2. Conversion — python -m tools.convert", 4);
+        Header("2. Conversion — python -m tools.convert", 5);
         _convRecipeCombo = Cbo(ConverterRecipes, editable: true, def: "qwen3_6_27b");
         _convRecipeCombo.SelectedIndexChanged += (_, _) => UpdateConvHint();
         _convRecipeCombo.TextChanged += (_, _) => UpdateConvHint();
         _tip.SetToolTip(_convRecipeCombo, "Official recipe name, or a path to a custom recipe .py[:function]");
-        Row("Recipe:", _convRecipeCombo, 5);
+        Row("Recipe:", _convRecipeCombo, 6);
         var compRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         compRow.Controls.Add(new CheckBox { Text = "text (always)", AutoSize = true, Checked = true, Enabled = false, Margin = new Padding(3) });
         _convVisionChk = new CheckBox { Text = "vision", AutoSize = true, Margin = new Padding(3) };
@@ -735,17 +736,17 @@ public sealed class MainForm : Form
         _convDflash2Chk = new CheckBox { Text = "dflash2", AutoSize = true, Margin = new Padding(3) };
         _convProposalChk = new CheckBox { Text = "proposal head", AutoSize = true, Margin = new Padding(3) };
         compRow.Controls.AddRange(new Control[] { _convVisionChk, _convMtpChk, _convDflashChk, _convDflash2Chk, _convProposalChk });
-        Row("Components (safetensors only):", compRow, 6);
+        Row("Components (safetensors only):", compRow, 7);
         _convDeviceCombo = Cbo(new[] { "cuda", "cpu" });
-        Row("Device:", _convDeviceCombo, 7);
+        Row("Device:", _convDeviceCombo, 8);
         _convOutNameTxt = new TextBox { Width = 120 };
         _tip.SetToolTip(_convOutNameTxt, "Output file name without extension; written to <NInfer root>\\models\\<name>.ninfer");
-        Row("Output name (.ninfer):", _convOutNameTxt, 8);
+        Row("Output name (.ninfer):", _convOutNameTxt, 9);
         _convHintLbl = new Label { Text = "", AutoSize = true, Margin = new Padding(3) };
-        Span(_convHintLbl, 9);
+        Span(_convHintLbl, 10);
         _convStatusLbl = new Label { Text = "Prerequisites not checked yet.", AutoSize = true, Margin = new Padding(3) };
-        Span(_convStatusLbl, 10);
-        form.RowCount = 11;
+        Span(_convStatusLbl, 11);
+        form.RowCount = 12;
         layout.Controls.Add(form, 0, 0);
 
         var btns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
