@@ -1079,7 +1079,7 @@ public sealed class MainForm : Form
         btnRow.Controls.Add(Btn("Copy config", (_, _) => { try { Clipboard.SetText(_connPreview.Text); _connResultLbl.Text = "Copied to clipboard."; } catch (Exception ex) { _connResultLbl.Text = $"Copy failed: {ex.Message}"; } }, 120));
         btnRow.Controls.Add(Btn("Open config file", (_, _) => OpenConnectorFile(), 140));
         btnRow.Controls.Add(Btn("Open folder", (_, _) => OpenConnectorFolder(), 110));
-        _connResultLbl = new Label { Text = "Models come from your configured model table (enabled models only). The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
+        _connResultLbl = new Label { Text = "Models come from presets (wire id + context length auto-set). Local/custom models are listed too. The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
         btnRow.Controls.Add(_connResultLbl);
         layout.Controls.Add(btnRow, 0, 3);
         layout.SetColumnSpan(btnRow, 2);

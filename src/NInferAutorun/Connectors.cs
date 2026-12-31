@@ -274,12 +274,12 @@ public static class Connectors
         Write = (_, _, _, _) => "",
     };
 
-    // ---------- discovery: models available in the app's model table (DB) ----------
+    // ---------- discovery: presets (canonical wire id + context) ----------
 
     /// <summary>
-    /// Models that are actually configured in the app (model table / DB), so
-    /// connectors don't advertise presets that aren't available. Enabled entries
-    /// come from the model table; context is enriched from a matching preset when known.
+    /// List all presets so connectors get the correct wire id and context length
+    /// (presets carry the authoritative settings). Custom/local .ninfer files that
+    /// are not a known preset are listed too (no preset context available).
     /// </summary>
     public static List<ConnectorModel> Discover(string ninferRoot, IEnumerable<ModelEntry> storeModels)
     {
@@ -287,15 +287,36 @@ public static class Connectors
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var presets = new List<RunnerDefinition>();
         try { presets = Presets.All(ninferRoot); } catch { }
+
+        // Presets first: they carry the canonical wire id + context length.
+        foreach (var p in presets)
+        {
+            var wire = Presets.WireIdOf(p);
+            if (string.IsNullOrWhiteSpace(wire) || !seen.Add(wire)) continue;
+            result.Add(new ConnectorModel(p.Name, wire, p.Context, "preset"));
+        }
+
+        // Also surface any custom/local .ninfer not covered by a preset (context unknown).
+        try
+        {
+            var dir = Path.Combine(ninferRoot, "models");
+            if (Directory.Exists(dir))
+                foreach (var file in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (presets.Any(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(file), StringComparison.OrdinalIgnoreCase))) continue;
+                    var stem = Path.GetFileNameWithoutExtension(file);
+                    if (seen.Add(stem)) result.Add(new ConnectorModel(Humanize(stem), stem, 0, "models folder"));
+                }
+        }
+        catch { }
+
+        // Then any enabled DB entries not already covered (custom wire ids).
         foreach (var m in storeModels.Where(m => m.Enabled && !string.IsNullOrWhiteSpace(m.WireId)))
         {
             var wire = m.WireId.Trim();
             if (!seen.Add(wire)) continue;
-            // Enrich with preset metadata (context/display) when this wire id matches a known preset.
-            var preset = presets.FirstOrDefault(p => string.Equals(Presets.WireIdOf(p), wire, StringComparison.OrdinalIgnoreCase));
-            var name = !string.IsNullOrWhiteSpace(m.Name) ? m.Name : (preset?.Name ?? wire);
-            var ctx = preset?.Context ?? 0;
-            result.Add(new ConnectorModel(name, wire, ctx, "model table"));
+            var name = string.IsNullOrWhiteSpace(m.Name) ? wire : m.Name;
+            result.Add(new ConnectorModel(name, wire, 0, "model table"));
         }
         return result;
     }
