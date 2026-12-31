@@ -1,0 +1,1113 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace NInferAutorun;
+
+public sealed class MainForm : Form
+{
+    private readonly StoreData _store;
+    private readonly ProxyEngine _proxy;
+    private readonly bool _startHidden;
+    private bool _exiting;
+    private NotifyIcon _tray = null!;
+
+    // Control tab controls
+    private Label _statusLabel = null!;
+    private Label _loadedLabel = null!;
+    private Button _listenerBtn = null!;
+    private ComboBox _loadCombo = null!;
+    private TextBox _rootTxt = null!, _saveFolderTxt = null!, _repoTxt = null!;
+    private NumericUpDown _listenPortNum = null!, _internalPortNum = null!, _timeoutNum = null!, _cooldownNum = null!;
+    private CheckBox _bindAllChk = null!, _notifyChk = null!, _trayChk = null!, _autostartChk = null!;
+    private ComboBox _preloadCombo = null!;
+    private readonly ToolTip _tip = new() { AutoPopDelay = 20000, InitialDelay = 300, ReshowDelay = 100 };
+    private DataGridView _grid = null!;
+    private TextBox _logTxt = null!;
+
+    // Runner Studio controls
+    private ComboBox _presetCombo = null!, _artifactCombo = null!, _modeCombo = null!, _modelKeyCombo = null!;
+    private ComboBox _profileCombo = null!, _hostCombo = null!;
+    private NumericUpDown _standalonePortNum = null!;
+    private TextBox _artifactTxt = null!, _serverIdTxt = null!, _draftModelTxt = null!;
+    private ComboBox _ctxCombo = null!, _fitCombo = null!, _kvCombo = null!, _kvCapCombo = null!;
+    private ComboBox _specCombo = null!, _draftCombo = null!, _chunkCombo = null!, _concCombo = null!;
+    private ComboBox _hostMibCombo = null!, _vramCombo = null!, _visionCombo = null!, _residencyCombo = null!;
+    private TextBox _extraFlagsTxt = null!, _extraEnvTxt = null!, _runnerNameTxt = null!;
+    private TextBox _studioSaveTxt = null!, _fileNameTxt = null!;
+    private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
+    private TextBox _previewTxt = null!, _studioResultTxt = null!;
+    private bool _applyingDef;
+
+    // NInfer Web tab controls
+    private WebView2? _web;
+    private TextBox _dashUrlTxt = null!;
+    private Label _dashStatusLabel = null!;
+    private CheckBox _dashReloadChk = null!;
+    private bool _webReady;
+    private bool _webInitStarted;
+    private string _dashLoadedFor = "";
+
+    private static readonly string[] RunBatKeys =
+        { "qwen38-27b", "qwen38-27b-qad", "qwen36-35b-a3b", "qwen38-flash-next", "qwen38-flash-next-iq3", "glimmer15", "glimmer15-uncensored", "nemochonk", "qwen4-35b-a3b" };
+    private static readonly string[] CtxPresets =
+        { "32768", "65536", "72704", "110592", "134144", "163840", "188416", "196608", "201728", "262144" };
+
+    public MainForm(StoreData store, bool startHidden)
+    {
+        _store = store;
+        _startHidden = startHidden;
+        Icon = AppIcon;
+        _proxy = new ProxyEngine(() => _store, Log);
+        _proxy.StateChanged += (_, _) => { if (IsHandleCreated) BeginInvoke(RefreshStatus); };
+        BuildUi();
+        LoadSettingsToUi();
+        SyncModelsUi();
+        RefreshStatus();
+        Shown += OnShown;
+        FormClosing += OnClosing;
+    }
+
+    // App icon: the .ico embedded into the exe via <ApplicationIcon> in the csproj.
+    private static Icon? _appIcon;
+    private static Icon AppIcon
+    {
+        get
+        {
+            _appIcon ??= Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+            return _appIcon;
+        }
+    }
+
+    // ---------------- UI construction ----------------
+
+    private static Button Btn(string text, EventHandler onClick, int width = 130)
+    {
+        var b = new Button { Text = text, Width = width, Height = 30, Margin = new Padding(3) };
+        b.Click += onClick;
+        return b;
+    }
+
+    private static Label Lbl(string text, int width = 140)
+        => new() { Text = text, Width = width, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+
+    private static ComboBox Cbo(IEnumerable<string> items, bool editable = false, string def = "")
+    {
+        var c = new ComboBox { Width = 230, DropDownStyle = editable ? ComboBoxStyle.DropDown : ComboBoxStyle.DropDownList };
+        c.Items.AddRange(items.ToArray());
+        if (def.Length > 0) c.Text = def;
+        else if (c.Items.Count > 0 && !editable) c.SelectedIndex = 0;
+        return c;
+    }
+
+    private void BuildUi()
+    {
+        Text = "NInfer Autorun";
+        Width = 1320; Height = 800;
+        MinimumSize = new Size(900, 620);
+        StartPosition = FormStartPosition.CenterScreen;
+
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+        var control = new TabPage("Control");
+        var studio = new TabPage("Runner Studio");
+        var ninferWeb = new TabPage("NInfer Web");
+        var settings = new TabPage("Settings");
+        tabs.TabPages.Add(control);
+        tabs.TabPages.Add(studio);
+        tabs.TabPages.Add(ninferWeb);
+        tabs.TabPages.Add(settings);
+        Controls.Add(tabs);
+
+        // ----- Control: listener, model routing table, log -----
+        var controlLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+        controlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        controlLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        controlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+        controlLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+        control.Controls.Add(controlLayout);
+
+        var statusPanel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        _statusLabel = new Label { Text = "Listener: stopped", AutoSize = true, Font = new Font(Font, FontStyle.Bold), Margin = new Padding(6) };
+        _loadedLabel = new Label { Text = "Loaded: (none)", AutoSize = true, Margin = new Padding(6) };
+        statusPanel.Controls.AddRange(new Control[] { _statusLabel, _loadedLabel });
+        controlLayout.Controls.Add(statusPanel, 0, 0);
+
+        var btnPanel = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        _listenerBtn = Btn("Start listener", (_, _) => ToggleListener());
+        btnPanel.Controls.Add(_listenerBtn);
+        _loadCombo = Cbo(Array.Empty<string>()); _loadCombo.Width = 300;
+        btnPanel.Controls.Add(_loadCombo);
+        btnPanel.Controls.Add(Btn("Load model", async (_, _) => await LoadSelectedAsync(), 110));
+        btnPanel.Controls.Add(Btn("Stop NInfer", (_, _) => Task.Run(() =>
+        {
+            _proxy.StopNinferOnPort(_store.Settings.InternalPort);
+            if (_store.Settings.ListenPort != _store.Settings.InternalPort) _proxy.StopNinferOnPort(_store.Settings.ListenPort);
+        }), 110));
+        btnPanel.Controls.Add(Btn("Restart listener", (_, _) => RestartListener(), 130));
+        btnPanel.Controls.Add(Btn("Allow firewall", (_, _) => AllowFirewall(), 130));
+        controlLayout.Controls.Add(btnPanel, 0, 1);
+
+        var modelPanel = new GroupBox { Text = "Models — wire model-id -> runner .bat (requests are captured on the listen port and matched to these ids)", Dock = DockStyle.Fill };
+        var modelLayout = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 2 };
+        modelLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        modelLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _grid = new DataGridView { Dock = DockStyle.Fill, AllowUserToAddRows = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill };
+        _grid.Columns.Add("Name", "Name");
+        _grid.Columns.Add("WireId", "Model id (as sent by clients)");
+        _grid.Columns.Add("RunnerPath", "Runner .bat");
+        _grid.Columns.Add("Enabled", "Enabled");
+        _grid.Columns["Enabled"]!.Width = 60;
+        modelLayout.Controls.Add(_grid, 0, 0);
+        var modelBtns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        modelBtns.Controls.Add(Btn("Add row", (_, _) => _grid.Rows.Add("", "", "", true), 90));
+        modelBtns.Controls.Add(Btn("Remove row", (_, _) => { foreach (DataGridViewRow r in _grid.SelectedRows) _grid.Rows.Remove(r); }, 110));
+        modelBtns.Controls.Add(Btn("Browse runner…", (_, _) =>
+        {
+            if (_grid.CurrentRow == null) return;
+            using var d = new OpenFileDialog { Filter = "Batch files (*.bat)|*.bat", InitialDirectory = _store.Settings.SaveRunnersFolder };
+            if (d.ShowDialog() == DialogResult.OK) _grid.CurrentRow.Cells["RunnerPath"].Value = d.FileName;
+        }, 140));
+        modelBtns.Controls.Add(Btn("Save model table", (_, _) => { ReadGridToStore(); Store.Save(_store); SyncModelsUi(); Log("Model table saved."); }, 140));
+        modelLayout.Controls.Add(modelBtns, 0, 1);
+        modelPanel.Controls.Add(modelLayout);
+        controlLayout.Controls.Add(modelPanel, 0, 2);
+
+        var logPanel = new GroupBox { Text = "Log", Dock = DockStyle.Fill };
+        _logTxt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9) };
+        logPanel.Controls.Add(_logTxt);
+        controlLayout.Controls.Add(logPanel, 0, 3);
+
+        BuildStudio(studio);
+        BuildNinferWebTab(ninferWeb);
+        BuildSettings(settings);
+        BuildTray();
+    }
+
+    private void BuildStudio(TabPage page)
+    {
+        // AutoScroll + a minimum size on the layout keep every control reachable
+        // below the widths/heights the fixed grid needs; Relayout() stacks the
+        // preview under the form on narrow windows instead of clipping columns.
+        page.AutoScroll = true;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 3 };
+        page.Controls.Add(layout);
+
+        // MinimumSize 0 here and in Cell(): a TableLayoutPanel otherwise enforces
+        // its contents' preferred width as a minimum and overflows its outer cell
+        // (covering the preview) instead of shrinking its percent columns.
+        var form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Padding = new Padding(6), MinimumSize = new Size(0, 0) };
+        // Percent columns (not Absolute labels): the form must shrink into its
+        // outer cell at the minimum window width instead of overflowing it.
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 24));
+        for (int r = 0; r < 16; r++) form.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        form.RowStyles[12] = new RowStyle(SizeType.Absolute, 58);
+        form.RowStyles[13] = new RowStyle(SizeType.Absolute, 44);
+        _presetCombo = Cbo(new[] { "(custom / blank)" }.Concat(Presets.All(_store.Settings.NinferRoot).Select(p => p.Name)));
+        _presetCombo.SelectedIndexChanged += (_, _) => ApplyPreset();
+        _artifactCombo = Cbo(Array.Empty<string>());
+        _artifactTxt = new TextBox { Width = 120 };
+        _modeCombo = Cbo(new[] { "runbat", "direct" });
+        _modelKeyCombo = Cbo(RunBatKeys, editable: true, def: "qwen38-27b");
+        _profileCombo = Cbo(new[] { "tuned", "int8", "c8", "none" });
+        _serverIdTxt = new TextBox { Width = 120 };
+        _hostCombo = Cbo(new[] { "0.0.0.0", "127.0.0.1" });
+        _standalonePortNum = new NumericUpDown { Width = 80, Minimum = 1, Maximum = 65535, Value = 8081 };
+        _ctxCombo = Cbo(CtxPresets, editable: true);
+        _fitCombo = Cbo(new[] { "0" }.Concat(CtxPresets), editable: true, def: "0");
+        _kvCombo = Cbo(new[] { "", "rk4v4", "k8i4", "int8", "bf16", "rk8v4", "k8v4", "fp8" }, editable: true);
+        _kvCapCombo = Cbo(new[] { "0" }.Concat(CtxPresets), editable: true, def: "0");
+        _specCombo = Cbo(new[] { "", "mtp", "dflash2", "dflash", "dspark", "none" }, editable: true);
+        _draftCombo = Cbo(new[] { "0", "2", "3", "5", "7", "15" }, editable: true, def: "0");
+        _chunkCombo = Cbo(new[] { "0", "512", "1024", "2048", "4096", "8192" }, editable: true, def: "0");
+        _concCombo = Cbo(new[] { "0", "1", "2", "4" }, editable: true, def: "0");
+        _hostMibCombo = Cbo(new[] { "0", "4096", "8192", "12288" }, editable: true, def: "0");
+        _vramCombo = Cbo(new[] { "-1", "0", "256", "512", "1229" }, editable: true, def: "-1");
+        _visionCombo = Cbo(new[] { "auto", "on", "off" });
+        _residencyCombo = Cbo(new[] { "", "overlay", "resident" }, editable: true);
+        _draftModelTxt = new TextBox { Width = 120 };
+        _extraFlagsTxt = new TextBox { Width = 120, Height = 54, Multiline = true };
+        _extraEnvTxt = new TextBox { Width = 120, Height = 40, Multiline = true };
+        _runnerNameTxt = new TextBox { Width = 120 };
+        _studioSaveTxt = new TextBox { Width = 120, Text = _store.Settings.SaveRunnersFolder };
+        _fileNameTxt = new TextBox { Width = 120 };
+
+        Panel BrowsePanel(Control fill, EventHandler browse)
+        {
+            var p = new Panel { Dock = DockStyle.Fill, Height = 26, MinimumSize = new Size(0, 0) };
+            var b = Btn("Browse…", browse, 80); b.Dock = DockStyle.Right;
+            fill.Dock = DockStyle.Fill; fill.MinimumSize = new Size(0, 0); if (fill is ComboBox or TextBox) fill.Width = 120;
+            p.Controls.Add(fill); p.Controls.Add(b);
+            return p;
+        }
+        void Cell(Control c, int row, int col, int span = 1)
+        {
+            c.Dock = DockStyle.Fill; c.MinimumSize = new Size(0, 0); if (c is ComboBox or TextBox) c.Width = 120;
+            form.Controls.Add(c, col, row);
+            if (span > 1) form.SetColumnSpan(c, span);
+        }
+        void Pair(int row, string label1, Control c1, string label2, Control c2)
+        {
+            Cell(Lbl(label1), row, 0); Cell(c1, row, 1);
+            Cell(Lbl(label2), row, 2); Cell(c2, row, 3);
+        }
+        Pair(0, "Preset:", _presetCombo, "Runner name:", _runnerNameTxt);
+        Cell(Lbl("Model artifact:"), 1, 0);
+        Cell(BrowsePanel(_artifactCombo, (_, _) =>
+        {
+            using var d = new OpenFileDialog { Filter = "NInfer models (*.ninfer)|*.ninfer;*.gguf" };
+            if (d.ShowDialog() == DialogResult.OK) { _artifactTxt.Text = d.FileName; UpdatePreview(); }
+        }), 1, 1);
+        Cell(Lbl("Artifact path:"), 1, 2); Cell(_artifactTxt, 1, 3);
+        Pair(2, "Launch mode:", _modeCombo, "Profile:", _profileCombo);
+        Pair(3, "Via run.bat: model key", _modelKeyCombo, "Server model-id:", _serverIdTxt);
+        Pair(4, "Host:", _hostCombo, "Standalone port:", _standalonePortNum);
+        Pair(5, "Context tokens:", _ctxCombo, "Fit floor (0=off):", _fitCombo);
+        Pair(6, "KV cap direct (0=ctx):", _kvCapCombo, "KV dtype (blank=auto):", _kvCombo);
+        Pair(7, "Speculation:", _specCombo, "Draft tokens (0=auto):", _draftCombo);
+        Pair(8, "Prefill chunk (0=auto):", _chunkCombo, "Concurrency (0=auto):", _concCombo);
+        Pair(9, "Host context MiB (0=auto):", _hostMibCombo, "VRAM headroom (-1=auto):", _vramCombo);
+        Pair(10, "Vision:", _visionCombo, "Vision residency:", _residencyCombo);
+        Cell(Lbl("Draft model folder:"), 11, 0);
+        Cell(BrowsePanel(_draftModelTxt, (_, _) =>
+        {
+            using var d = new FolderBrowserDialog();
+            if (d.ShowDialog() == DialogResult.OK) { _draftModelTxt.Text = d.SelectedPath; UpdatePreview(); }
+        }), 11, 1, span: 3);
+        Cell(Lbl("Extra serve flags (direct):"), 12, 0); Cell(_extraFlagsTxt, 12, 1, span: 3);
+        Cell(Lbl("Extra env lines (via run.bat):"), 13, 0); Cell(_extraEnvTxt, 13, 1, span: 3);
+        Cell(Lbl("Save folder:"), 14, 0);
+        Cell(BrowsePanel(_studioSaveTxt, (_, _) => PickFolder(_studioSaveTxt)), 14, 1, span: 3);
+        Pair(15, "File name:", _fileNameTxt, "", new Label());
+        _draftModelTxt.TextChanged += (_, _) => UpdatePreview();
+        layout.Controls.Add(form, 0, 0);
+
+        var previewPanel = new GroupBox { Text = "Generated .bat preview (live)", Dock = DockStyle.Fill };
+        _previewTxt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9), WordWrap = false };
+        previewPanel.Controls.Add(_previewTxt);
+        layout.Controls.Add(previewPanel, 1, 0);
+
+        var studioBtns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        _shortcutChk = new CheckBox { Text = "Create desktop shortcut", AutoSize = true, Checked = true };
+        _addToModelsChk = new CheckBox { Text = "Add to Autorun model table", AutoSize = true, Checked = true };
+        studioBtns.Controls.Add(Btn("Save runner", (_, _) => SaveRunnerFromStudio(), 120));
+        studioBtns.Controls.Add(Btn("Import .bat…", (_, _) => ImportBat(), 120));
+        studioBtns.Controls.Add(Btn("Validate (--print-settings)", (_, _) => ValidateRunner(), 210));
+        studioBtns.Controls.Add(_shortcutChk);
+        studioBtns.Controls.Add(_addToModelsChk);
+        layout.Controls.Add(studioBtns, 0, 1);
+        layout.SetColumnSpan(studioBtns, 2);
+
+        var resultPanel = new GroupBox { Text = "Validation / output", Dock = DockStyle.Fill };
+        _studioResultTxt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9) };
+        resultPanel.Controls.Add(_studioResultTxt);
+        layout.Controls.Add(resultPanel, 0, 2);
+        layout.SetColumnSpan(resultPanel, 2);
+
+        // Two arrangements for the same controls: side-by-side when wide; stacked
+        // (form, preview, buttons, result) when narrow, so the 4-column form grid
+        // keeps usable cell widths instead of overflowing under the preview.
+        bool stacked = false;
+        void Place(Control c, int col, int row, int span)
+        {
+            layout.SetCellPosition(c, new TableLayoutPanelCellPosition(col, row));
+            layout.SetColumnSpan(c, span);
+        }
+        void Relayout()
+        {
+            bool narrow = page.ClientSize.Width > 0 && page.ClientSize.Width < 1150;
+            if (narrow == stacked && layout.ColumnStyles.Count > 0) return;
+            stacked = narrow;
+            layout.ColumnStyles.Clear();
+            layout.RowStyles.Clear();
+            if (!stacked)
+            {
+                layout.ColumnCount = 2; layout.RowCount = 3;
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 548));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                page.AutoScrollMinSize = new Size(1080, 700);
+                Place(form, 0, 0, 1); Place(previewPanel, 1, 0, 1);
+                Place(studioBtns, 0, 1, 2); Place(resultPanel, 0, 2, 2);
+            }
+            else
+            {
+                layout.ColumnCount = 1; layout.RowCount = 4;
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+                // Fixed 548px row for the form: an AutoSize row here mis-measures
+                // the nested TLP (collapses it to a few rows and overflows the
+                // cell); the page's AutoScroll handles scrolling below instead.
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 548));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 250));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
+                page.AutoScrollMinSize = new Size(700, 1030);
+                Place(form, 0, 0, 1); Place(previewPanel, 0, 1, 1);
+                Place(studioBtns, 0, 2, 1); Place(resultPanel, 0, 3, 1);
+            }
+        }
+        page.ClientSizeChanged += (_, _) => Relayout();
+        // ClientSizeChanged alone misses some resize paths (e.g. the window is
+        // resized while another tab is selected, or the page is resized before
+        // its first paint). Hook the tab strip and the form as well so the
+        // narrow/wide arrangement always matches the current width.
+        if (page.Parent is TabControl tc) tc.SelectedIndexChanged += (_, _) => Relayout();
+        SizeChanged += (_, _) => Relayout();
+        Relayout();
+
+        // Live preview on any edit
+        void Hook(Control c)
+        {
+            if (c is ComboBox cb) { cb.SelectedIndexChanged += (_, _) => UpdatePreview(); cb.TextChanged += (_, _) => UpdatePreview(); }
+            else if (c is TextBox tb) tb.TextChanged += (_, _) => UpdatePreview();
+            else if (c is NumericUpDown n) n.ValueChanged += (_, _) => UpdatePreview();
+        }
+        foreach (Control c in form.Controls) Hook(c);
+        _artifactCombo.SelectedIndexChanged += (_, _) =>
+        {
+            if (_applyingDef) return;
+            _artifactTxt.Text = _artifactCombo.SelectedItem?.ToString() ?? "";
+            // Auto-apply a matching preset by artifact file name.
+            var fn = Path.GetFileName(_artifactTxt.Text);
+            var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
+            if (preset != null) ApplyDefinition(preset);
+            UpdatePreview();
+        };
+        RefreshArtifacts();
+        UpdatePreview();
+    }
+
+    private void RefreshArtifacts()
+    {
+        try
+        {
+            var dir = Path.Combine(_store.Settings.NinferRoot, "models");
+            var items = Directory.Exists(dir)
+                ? Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x).ToArray()
+                : Array.Empty<string>();
+            var cur = _artifactCombo.Text;
+            _artifactCombo.Items.Clear();
+            _artifactCombo.Items.AddRange(items);
+            if (items.Length > 0) _artifactCombo.Text = items.Contains(cur) ? cur : items[0];
+        }
+        catch { }
+    }
+
+    private string DashboardUrl() => $"http://127.0.0.1:{_store.Settings.InternalPort}/dashboard";
+
+    private void BuildNinferWebTab(TabPage page)
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(6) };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        page.Controls.Add(layout);
+
+        var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        _dashUrlTxt = new TextBox { Width = 360, ReadOnly = true, Text = DashboardUrl() };
+        _dashReloadChk = new CheckBox { Text = "Reload when loaded model changes", AutoSize = true, Checked = true, Margin = new Padding(8, 8, 3, 3) };
+        bar.Controls.AddRange(new Control[]
+        {
+            Lbl("NInfer Web:", 125), _dashUrlTxt,
+            Btn("Refresh", (_, _) => NavigateDashboard(), 90),
+            Btn("Open in browser", (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(DashboardUrl()) { UseShellExecute = true }); }
+                catch (Exception ex) { Log($"Open browser failed: {ex.Message}"); }
+            }, 140),
+            _dashReloadChk,
+        });
+        layout.Controls.Add(bar, 0, 0);
+
+        _dashStatusLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font(Font, FontStyle.Bold), Text = "Initializing embedded browser…" };
+        var host = new Panel { Dock = DockStyle.Fill };
+        host.Controls.Add(_dashStatusLabel);
+        _web = new WebView2 { Dock = DockStyle.Fill, Visible = false };
+        host.Controls.Add(_web);
+        layout.Controls.Add(host, 0, 1);
+
+        // WebView2 init is deferred to OnShown: starting it here (in the
+        // constructor, before Application.Run installs the WinForms
+        // synchronization context) lets the await resume on a ThreadPool
+        // (MTA) thread, where WebView2's CoInitialize(STA) fails with
+        // RPC_E_CHANGED_MODE (0x80010106).
+    }
+
+    private void BuildSettings(TabPage page)
+    {
+        page.AutoScroll = true;
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(6) };
+        for (int r = 0; r < 4; r++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        page.Controls.Add(root);
+
+        void Tip(Control c, string text) => _tip.SetToolTip(c, text);
+
+        Panel FolderRow(TextBox tb, EventHandler browse, string tip = "")
+        {
+            var p = new Panel { Dock = DockStyle.Fill, Height = 26, MinimumSize = new Size(0, 0) };
+            var b = Btn("Browse…", browse, 80); b.Dock = DockStyle.Right;
+            tb.Dock = DockStyle.Fill; tb.MinimumSize = new Size(0, 0);
+            if (tip.Length > 0) { Tip(tb, tip); Tip(b, tip); }
+            p.Controls.Add(tb); p.Controls.Add(b);
+            return p;
+        }
+        // Two-column form inside a group: label (fixed) + control (fills the cell).
+        int nextRow = 0;
+        TableLayoutPanel FormGroup(string title, int rows, string tip = "")
+        {
+            var g = new GroupBox { Text = title, Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(10, 8, 10, 10) };
+            if (tip.Length > 0) Tip(g, tip);
+            var t = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Padding = new Padding(2) };
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
+            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (int r = 0; r < rows; r++) t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            g.Controls.Add(t);
+            root.Controls.Add(g, 0, nextRow++);
+            return t;
+        }
+        void Row(TableLayoutPanel t, int r, string label, Control c, string tip = "")
+        {
+            var lbl = Lbl(label, 190); lbl.Dock = DockStyle.Fill;
+            if (tip.Length > 0) { Tip(lbl, tip); Tip(c, tip); }
+            c.Dock = DockStyle.Fill; c.Margin = new Padding(2, 4, 2, 4);
+            if (c is NumericUpDown) { c.Width = 100; c.Dock = DockStyle.Left; }
+            t.Controls.Add(lbl, 0, r);
+            t.Controls.Add(c, 1, r);
+        }
+
+        _rootTxt = new TextBox();
+        _saveFolderTxt = new TextBox();
+        _repoTxt = new TextBox();
+        _listenPortNum = new NumericUpDown { Minimum = 1, Maximum = 65535 };
+        _internalPortNum = new NumericUpDown { Minimum = 1, Maximum = 65535 };
+        _timeoutNum = new NumericUpDown { Minimum = 10, Maximum = 1800 };
+        _cooldownNum = new NumericUpDown { Minimum = 0, Maximum = 1800 };
+        _bindAllChk = new CheckBox { Text = "Listen on all interfaces (LAN, 0.0.0.0)", AutoSize = true };
+        _notifyChk = new CheckBox { Text = "Notify when a model loads", AutoSize = true };
+        _trayChk = new CheckBox { Text = "Minimize to tray when closed", AutoSize = true };
+        _autostartChk = new CheckBox { Text = "Start with Windows (hidden)", AutoSize = true };
+        _preloadCombo = Cbo(Array.Empty<string>()); _preloadCombo.Items.Insert(0, "(none - lazy)"); _preloadCombo.SelectedIndex = 0;
+
+        // ----- NInfer installation -----
+        var install = FormGroup("NInfer installation", 4, "Where NInfer is installed from, and where it goes.");
+        Row(install, 0, "NInfer root folder:", FolderRow(_rootTxt, (_, _) => PickFolder(_rootTxt),
+            "Where NInfer lives: ninfer-serve.exe, run.bat, models and profiles. Checked on startup; a missing install is downloaded here."));
+        Row(install, 1, "Save runners folder:", FolderRow(_saveFolderTxt, (_, _) => PickFolder(_saveFolderTxt),
+            "Where generated .bat runners and their desktop shortcuts are saved. Defaults to <root>\\autorun-runners."));
+        Row(install, 2, "NInfer repo:", _repoTxt,
+            "GitHub repo used to fetch the latest Windows release. Edit the owner/name to use a fork.");
+        var installBtns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        var downloadBtn = Btn("Download NInfer (latest release)", async (_, _) =>
+        {
+            _ = await NinferSetup.EnsureInstalledAsync(_rootTxt.Text.Trim(), Log, force: true, repoUrl: _repoTxt.Text.Trim());
+            RefreshStatus();
+        }, 250);
+        Tip(downloadBtn, "Re-download the latest release now. Overwrites binaries and scripts, but keeps your models, runners and profiles.");
+        installBtns.Controls.Add(downloadBtn);
+        installBtns.Controls.Add(new Label { Text = "Checked on startup — if ninfer-serve.exe / run.bat are missing, the latest Windows release is downloaded from the repo. Your models and runners folders are kept.", AutoSize = true, MaximumSize = new Size(560, 0), Margin = new Padding(8, 6, 0, 0) });
+        install.Controls.Add(installBtns, 0, 3);
+        install.SetColumnSpan(installBtns, 2);
+
+        // ----- Proxy -----
+        var proxy = FormGroup("Proxy", 6, "How the proxy forwards client requests to NInfer.");
+        Row(proxy, 0, "Listen port (clients connect here):", _listenPortNum,
+            "Port clients (OpenCode, chat UIs) connect to. The proxy captures the requested model and switches NInfer. Restart the listener after changing.");
+        Row(proxy, 1, "Internal port (NInfer runs here):", _internalPortNum,
+            "Port NInfer itself runs on, reachable only from the proxy (127.0.0.1). Restart the listener after changing.");
+        Row(proxy, 2, "Load timeout (seconds):", _timeoutNum,
+            "Seconds to wait for a model to finish loading before the request is reported as failed. Default 180.");
+        Row(proxy, 3, "Switch cooldown (seconds, 0 = off):", _cooldownNum,
+            "Minimum seconds between loading different models (0 = off). Prevents thrashing when clients request several models in a row.");
+        Row(proxy, 4, "Preload model on startup:", _preloadCombo,
+            "Model loaded automatically when the app starts (by model id from the Control tab). '(none - lazy)' loads on the first request.");
+        Tip(_bindAllChk, "Listen on 0.0.0.0 so other PCs on your network can use the proxy. Off binds only to this PC (127.0.0.1).");
+        var proxyChk = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        proxyChk.Controls.Add(_bindAllChk);
+        proxy.Controls.Add(proxyChk, 0, 5);
+        proxy.SetColumnSpan(proxyChk, 2);
+
+        // ----- App behavior -----
+        var behavior = FormGroup("App behavior", 1, "How the app behaves day to day.");
+        Tip(_autostartChk, "Creates a Task Scheduler task that starts the app hidden in the tray at Windows logon.");
+        Tip(_trayChk, "Closing the window hides it to the system tray instead of quitting. Use the tray icon's Exit to quit.");
+        Tip(_notifyChk, "Show a tray balloon notification each time a model finishes loading.");
+        var behaviorPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, FlowDirection = FlowDirection.TopDown };
+        behaviorPanel.Controls.AddRange(new Control[] { _autostartChk, _trayChk, _notifyChk });
+        behavior.Controls.Add(behaviorPanel, 0, 0);
+        behavior.SetColumnSpan(behaviorPanel, 2);
+
+        // ----- Save -----
+        var savePanel = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
+        var saveBtn = Btn("Save settings", (_, _) => SaveSettingsFromUi(applyAutostart: true), 140);
+        Tip(saveBtn, "Writes all settings to %LOCALAPPDATA%\\NInferAutorun\\settings.json and applies the Start with Windows choice.");
+        savePanel.Controls.Add(saveBtn);
+        savePanel.Controls.Add(new Label { Text = "Saving writes settings.json. Restart the listener (Control tab) to apply new ports.", AutoSize = true, Margin = new Padding(8, 8, 0, 0) });
+        root.Controls.Add(savePanel, 0, 3);
+    }
+
+    private async Task InitWebViewAsync()
+    {
+        try
+        {
+            var userData = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "NInferAutorun", "WebView2");
+            Directory.CreateDirectory(userData);
+            _web!.CreationProperties = new CoreWebView2CreationProperties { UserDataFolder = userData };
+            await _web.EnsureCoreWebView2Async(null);
+            _webReady = true;
+            _web.NavigationCompleted += (_, e) =>
+            {
+                if (e.IsSuccess)
+                {
+                    _dashStatusLabel.Visible = false;
+                    _web.Visible = true;
+                }
+                else
+                {
+                    _web.Visible = false;
+                    _dashStatusLabel.Visible = true;
+                    _dashStatusLabel.Text = $"Dashboard not reachable yet ({DashboardUrl()}).\nLoad a model first — it appears here automatically when NInfer is running.";
+                }
+            };
+            NavigateDashboard();
+        }
+        catch (Exception ex)
+        {
+            _webInitStarted = false; // allow Refresh to retry initialization
+            _dashStatusLabel.Text = $"Embedded browser unavailable ({ex.Message}).\nUse “Open in browser” above, or load a model and refresh.";
+            Log($"WebView2 init failed: {ex.Message}");
+        }
+    }
+
+    private void NavigateDashboard()
+    {
+        _dashUrlTxt.Text = DashboardUrl();
+        if (!_webReady && !_webInitStarted)
+        {
+            _webInitStarted = true;
+            _ = InitWebViewAsync();
+            return;
+        }
+        if (_webReady && _web?.CoreWebView2 != null)
+        {
+            _dashStatusLabel.Visible = true;
+            _dashStatusLabel.Text = "Loading dashboard…";
+            _web.CoreWebView2.Navigate(DashboardUrl());
+        }
+    }
+
+    private void BuildTray()
+    {
+        _tray = new NotifyIcon { Icon = AppIcon, Text = "NInfer Autorun", Visible = true };
+        _tray.DoubleClick += (_, _) => ShowFromTray();
+        _tray.ContextMenuStrip = new ContextMenuStrip();
+        RebuildTrayMenu();
+    }
+
+    private void RebuildTrayMenu()
+    {
+        var menu = new ContextMenuStrip();
+        menu.Items.Add("Open NInfer Web", null, (_, _) => ShowFromTray());
+        var loadItem = new ToolStripMenuItem("Load model");
+        foreach (var m in _store.Models.Where(x => x.Enabled))
+        {
+            var wire = m.WireId;
+            loadItem.DropDownItems.Add(wire, null, async (_, _) =>
+            {
+                var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true);
+                if (err == null) Balloon($"Loaded {wire}");
+            });
+        }
+        menu.Items.Add(loadItem);
+        menu.Items.Add("Stop NInfer", null, (_, _) => Task.Run(() => _proxy.StopNinferOnPort(_store.Settings.InternalPort)));
+        menu.Items.Add("Restart listener", null, (_, _) => RestartListener());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => ExitApp());
+        if (_tray.ContextMenuStrip != null) _tray.ContextMenuStrip.Dispose();
+        _tray.ContextMenuStrip = menu;
+    }
+
+    private void ShowFromTray()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+    }
+
+    private void ExitApp()
+    {
+        _exiting = true;
+        _proxy.Stop();
+        _tray.Visible = false;
+        Close();
+        Application.Exit();
+    }
+
+    // ---------------- behavior ----------------
+
+    private void OnShown(object? sender, EventArgs e)
+    {
+        if (!_webInitStarted)
+        {
+            _webInitStarted = true;
+            _ = InitWebViewAsync();
+        }
+        Log($"NInfer Autorun started (exe: {Application.ExecutablePath})");
+        // Install NInfer from GitHub if missing, then start the listener.
+        _ = Task.Run(async () =>
+        {
+            try { await NinferSetup.EnsureInstalledAsync(_store.Settings.NinferRoot, Log, repoUrl: _store.Settings.NinferRepoUrl); }
+            catch (Exception ex) { Log($"NInfer setup check failed: {ex.Message}"); }
+            if (IsHandleCreated) BeginInvoke(StartListener);
+        });
+        if (_startHidden) Hide();
+        var preload = _store.Settings.PreloadWireId;
+        if (!string.IsNullOrWhiteSpace(preload))
+            _ = Task.Run(async () => { var err = await _proxy.EnsureLoadedAsync(preload); Log(err ?? $"Preloaded {preload}"); });
+    }
+
+    private void OnClosing(object? sender, FormClosingEventArgs e)
+    {
+        if (!_exiting && _store.Settings.CloseHidesToTray)
+        {
+            e.Cancel = true;
+            Hide();
+        }
+    }
+
+    public void Log(string msg)
+    {
+        try
+        {
+            if (IsHandleCreated && InvokeRequired) { BeginInvoke(() => Log(msg)); return; }
+            _logTxt.AppendText($"[{DateTime.Now:HH:mm:ss}] {msg}\r\n");
+            _logTxt.SelectionStart = _logTxt.TextLength;
+            _logTxt.ScrollToCaret();
+        }
+        catch { }
+    }
+
+    private void Balloon(string msg)
+    {
+        if (_store.Settings.NotifyOnLoad) _tray.ShowBalloonTip(3000, "NInfer Autorun", msg, ToolTipIcon.Info);
+    }
+
+    private void RefreshStatus()
+    {
+        _statusLabel.Text = _proxy.IsListening
+            ? $"Listener: on :{_store.Settings.ListenPort} -> 127.0.0.1:{_store.Settings.InternalPort}"
+            : "Listener: stopped";
+        _loadedLabel.Text = !string.IsNullOrEmpty(_proxy.LoadingTarget)
+            ? $"Loading: {_proxy.LoadingTarget} …"
+            : $"Loaded: {(string.IsNullOrEmpty(_proxy.LoadedWireId) ? "(none)" : _proxy.LoadedWireId)}";
+        _listenerBtn.Text = _proxy.IsListening ? "Stop listener" : "Start listener";
+        var tip = !string.IsNullOrEmpty(_proxy.LoadingTarget) ? $"Loading {_proxy.LoadingTarget}…"
+            : string.IsNullOrEmpty(_proxy.LoadedWireId) ? "NInfer Autorun (no model loaded)"
+            : $"NInfer Autorun: {_proxy.LoadedWireId}";
+        _tray.Text = tip.Length > 63 ? tip[..63] : tip;
+        RebuildTrayMenu();
+        if (_proxy.LoadedWireId != _dashLoadedFor)
+        {
+            _dashLoadedFor = _proxy.LoadedWireId;
+            _dashUrlTxt.Text = DashboardUrl();
+            if (_dashReloadChk.Checked && !string.IsNullOrEmpty(_proxy.LoadedWireId)) NavigateDashboard();
+        }
+    }
+
+    private void ToggleListener()
+    {
+        if (_proxy.IsListening) _proxy.Stop();
+        else StartListener();
+        RefreshStatus();
+    }
+
+    private void StartListener()
+    {
+        _proxy.Start();
+        RefreshStatus();
+        _ = Task.Run(async () => { await _proxy.RefreshLoadedAsync(); BeginInvoke(RefreshStatus); });
+    }
+
+    private void RestartListener()
+    {
+        ReadSettingsFromUi();
+        Store.Save(_store);
+        _proxy.Stop();
+        StartListener();
+        Log("Listener restarted with current settings.");
+    }
+
+    private async Task LoadSelectedAsync()
+    {
+        var wire = _loadCombo.Text;
+        if (string.IsNullOrWhiteSpace(wire)) return;
+        var err = await _proxy.EnsureLoadedAsync(wire, bypassCooldown: true);
+        Log(err ?? $"Load requested: {wire} OK");
+        if (err == null) Balloon($"Loaded {wire}");
+        RefreshStatus();
+    }
+
+    private void AllowFirewall()
+    {
+        try
+        {
+            var port = (int)_listenPortNum.Value;
+            var psi = new ProcessStartInfo
+            {
+                FileName = "netsh.exe",
+                Arguments = $"advfirewall firewall add rule name=\"NInfer Autorun {port}\" dir=in action=allow protocol=TCP localport={port} profile=private",
+                UseShellExecute = true,
+                Verb = "runas",
+            };
+            Process.Start(psi);
+            Log($"Requested firewall rule for TCP {port} (approve the UAC prompt).");
+        }
+        catch (Exception ex) { Log($"Firewall rule failed: {ex.Message}"); }
+    }
+
+    // ---------------- settings / models sync ----------------
+
+    private void PickFolder(TextBox target)
+    {
+        using var d = new FolderBrowserDialog { SelectedPath = target.Text };
+        if (d.ShowDialog() == DialogResult.OK) target.Text = d.SelectedPath;
+    }
+
+    private void LoadSettingsToUi()
+    {
+        var s = _store.Settings;
+        _rootTxt.Text = s.NinferRoot;
+        _saveFolderTxt.Text = s.SaveRunnersFolder;
+        _repoTxt.Text = s.NinferRepoUrl;
+        _listenPortNum.Value = s.ListenPort;
+        _internalPortNum.Value = s.InternalPort;
+        _timeoutNum.Value = s.LoadTimeoutSeconds;
+        _cooldownNum.Value = Math.Clamp(s.ModelSwitchCooldownSeconds, 0, 1800);
+        _bindAllChk.Checked = s.BindAllInterfaces;
+        _notifyChk.Checked = s.NotifyOnLoad;
+        _trayChk.Checked = s.CloseHidesToTray;
+        _autostartChk.Checked = TaskExists();
+        FillWireCombos(s.PreloadWireId);
+        _studioSaveTxt.Text = s.SaveRunnersFolder;
+    }
+
+    private void FillWireCombos(string preload)
+    {
+        var wires = _store.Models.Where(m => m.Enabled).Select(m => m.WireId).ToArray();
+        _loadCombo.Items.Clear(); _loadCombo.Items.AddRange(wires);
+        if (wires.Length > 0) _loadCombo.SelectedIndex = 0;
+        _preloadCombo.Items.Clear();
+        _preloadCombo.Items.Add("(none - lazy)");
+        _preloadCombo.Items.AddRange(wires);
+        _preloadCombo.Text = string.IsNullOrWhiteSpace(preload) ? "(none - lazy)" : preload;
+    }
+
+    private void ReadSettingsFromUi()
+    {
+        var s = _store.Settings;
+        s.NinferRoot = _rootTxt.Text.Trim();
+        s.SaveRunnersFolder = _saveFolderTxt.Text.Trim();
+        s.NinferRepoUrl = _repoTxt.Text.Trim();
+        s.ListenPort = (int)_listenPortNum.Value;
+        s.InternalPort = (int)_internalPortNum.Value;
+        s.LoadTimeoutSeconds = (int)_timeoutNum.Value;
+        s.ModelSwitchCooldownSeconds = (int)_cooldownNum.Value;
+        s.BindAllInterfaces = _bindAllChk.Checked;
+        s.NotifyOnLoad = _notifyChk.Checked;
+        s.CloseHidesToTray = _trayChk.Checked;
+        var p = _preloadCombo.Text;
+        s.PreloadWireId = p.StartsWith("(") ? "" : p;
+        _studioSaveTxt.Text = s.SaveRunnersFolder;
+    }
+
+    private void SaveSettingsFromUi(bool applyAutostart)
+    {
+        ReadSettingsFromUi();
+        ReadGridToStore();
+        Store.Save(_store);
+        if (applyAutostart) ApplyAutostart(_autostartChk.Checked);
+        RefreshArtifacts();
+        SyncModelsUi();
+        _dashUrlTxt.Text = DashboardUrl();
+        Log("Settings saved.");
+    }
+
+    private void SyncModelsUi()
+    {
+        _grid.Rows.Clear();
+        foreach (var m in _store.Models)
+            _grid.Rows.Add(m.Name, m.WireId, m.RunnerPath, m.Enabled);
+        FillWireCombos(_store.Settings.PreloadWireId);
+        RebuildTrayMenu();
+    }
+
+    private void ReadGridToStore()
+    {
+        var list = new List<ModelEntry>();
+        foreach (DataGridViewRow r in _grid.Rows)
+        {
+            var name = r.Cells["Name"].Value?.ToString()?.Trim() ?? "";
+            var wire = r.Cells["WireId"].Value?.ToString()?.Trim() ?? "";
+            var runner = r.Cells["RunnerPath"].Value?.ToString()?.Trim() ?? "";
+            var enabled = r.Cells["Enabled"].Value is bool b && b;
+            if (wire.Length == 0 && runner.Length == 0) continue;
+            list.Add(new ModelEntry { Name = name, WireId = wire, RunnerPath = runner, Enabled = enabled, StandardGenerated = runner.Contains("autorun-runners") });
+        }
+        _store.Models = list;
+    }
+
+    // ---------------- autostart (Task Scheduler) ----------------
+
+    private const string TaskName = "NInfer Autorun";
+
+    private static bool RunCapture(string exe, string args, out string output)
+    {
+        output = "";
+        try
+        {
+            var psi = new ProcessStartInfo { FileName = exe, Arguments = args, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using var p = Process.Start(psi);
+            output = p!.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+            p.WaitForExit(20000);
+            return p.ExitCode == 0;
+        }
+        catch { return false; }
+    }
+
+    private static bool TaskExists() => RunCapture("schtasks.exe", $"/Query /TN \"{TaskName}\"", out _) || RegistryAutostartPath() != null;
+
+    private static string? RegistryAutostartPath()
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+        return key?.GetValue("NInferAutorun") as string;
+    }
+
+    private static void SetRegistryAutostart(string? exePath)
+    {
+        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+        if (key == null) return;
+        if (exePath == null) key.DeleteValue("NInferAutorun", throwOnMissingValue: false);
+        else key.SetValue("NInferAutorun", $"\"{exePath}\" --tray");
+    }
+
+    private void ApplyAutostart(bool on)
+    {
+        var exe = Application.ExecutablePath;
+        if (on)
+        {
+            var ok = RunCapture("schtasks.exe",
+                $"/Create /TN \"{TaskName}\" /TR \"\\\"{exe}\\\" --tray\" /SC ONLOGON /RL LIMITED /DELAY 0000:10 /F", out var output);
+            if (ok)
+            {
+                // Prefer the scheduled task; clear any registry fallback.
+                SetRegistryAutostart(null);
+                Log("Autostart task created (logon, hidden to tray).");
+            }
+            else
+            {
+                SetRegistryAutostart(exe);
+                Log($"Scheduled task unavailable ({output.Trim()}); fell back to HKCU Run autostart.");
+            }
+        }
+        else
+        {
+            if (TaskExists()) RunCapture("schtasks.exe", $"/Delete /TN \"{TaskName}\" /F", out _);
+            SetRegistryAutostart(null);
+            Log("Autostart removed.");
+        }
+    }
+
+    // ---------------- Runner Studio ----------------
+
+    private static int ParseInt(string? s, int fallback = 0) => int.TryParse(s?.Trim(), out var v) ? v : fallback;
+
+    private RunnerDefinition ReadDefinitionFromUi()
+    {
+        return new RunnerDefinition
+        {
+            Name = string.IsNullOrWhiteSpace(_runnerNameTxt.Text) ? "My runner" : _runnerNameTxt.Text.Trim(),
+            Mode = _modeCombo.Text,
+            ModelKey = _modelKeyCombo.Text.Trim(),
+            Profile = _profileCombo.Text,
+            DirectProfile = _modeCombo.Text == "direct" ? (_profileCombo.Text == "none" ? "" : _profileCombo.Text) : "",
+            ArtifactPath = _artifactTxt.Text.Trim(),
+            ServerModelId = _serverIdTxt.Text.Trim(),
+            Host = _hostCombo.Text,
+            StandalonePort = (int)_standalonePortNum.Value,
+            Context = ParseInt(_ctxCombo.Text),
+            FitContext = ParseInt(_fitCombo.Text),
+            KvCapacity = ParseInt(_kvCapCombo.Text),
+            KvDtype = _kvCombo.Text.Trim(),
+            Spec = _specCombo.Text.Trim(),
+            DraftTokens = ParseInt(_draftCombo.Text),
+            PrefillChunk = ParseInt(_chunkCombo.Text),
+            Concurrency = ParseInt(_concCombo.Text),
+            HostContextMib = ParseInt(_hostMibCombo.Text),
+            VramHeadroomMib = ParseInt(_vramCombo.Text, -1),
+            Vision = _visionCombo.Text,
+            VisionResidency = _residencyCombo.Text.Trim(),
+            DraftModelPath = _draftModelTxt.Text.Trim(),
+            ExtraFlags = _extraFlagsTxt.Text.Trim(),
+            ExtraEnv = _extraEnvTxt.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList(),
+            SuggestedFileName = _fileNameTxt.Text.Trim(),
+        };
+    }
+
+    private void ApplyDefinition(RunnerDefinition d)
+    {
+        _applyingDef = true;
+        try
+        {
+            _runnerNameTxt.Text = d.Name;
+            _artifactTxt.Text = d.ArtifactPath;
+            _modeCombo.Text = d.Mode;
+            _modelKeyCombo.Text = d.ModelKey;
+            _profileCombo.Text = d.Mode == "direct"
+                ? (string.IsNullOrWhiteSpace(d.DirectProfile) ? "none" : d.DirectProfile)
+                : (string.IsNullOrWhiteSpace(d.Profile) ? "tuned" : d.Profile);
+            _serverIdTxt.Text = d.ServerModelId;
+            _hostCombo.Text = d.Host;
+            _standalonePortNum.Value = Math.Clamp(d.StandalonePort, 1, 65535);
+            _ctxCombo.Text = d.Context.ToString();
+            _fitCombo.Text = d.FitContext.ToString();
+            _kvCapCombo.Text = d.KvCapacity.ToString();
+            _kvCombo.Text = d.KvDtype;
+            _specCombo.Text = d.Spec;
+            _draftCombo.Text = d.DraftTokens.ToString();
+            _chunkCombo.Text = d.PrefillChunk.ToString();
+            _concCombo.Text = d.Concurrency.ToString();
+            _hostMibCombo.Text = d.HostContextMib.ToString();
+            _vramCombo.Text = d.VramHeadroomMib.ToString();
+            _visionCombo.Text = d.Vision;
+            _residencyCombo.Text = d.VisionResidency;
+            _draftModelTxt.Text = d.DraftModelPath;
+            _extraFlagsTxt.Text = d.ExtraFlags;
+            _extraEnvTxt.Text = string.Join(Environment.NewLine, d.ExtraEnv);
+            _fileNameTxt.Text = string.IsNullOrWhiteSpace(d.SuggestedFileName)
+                ? $"run-{RunnerTemplate.Slug(string.IsNullOrWhiteSpace(d.ServerModelId) ? d.ModelKey : d.ServerModelId)}.bat"
+                : d.SuggestedFileName;
+            _presetCombo.Text = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name) ? d.Name : "(custom / blank)";
+        }
+        finally { _applyingDef = false; }
+        UpdatePreview();
+    }
+
+    private string ReadSettingsRoot() => string.IsNullOrWhiteSpace(_rootTxt.Text) ? _store.Settings.NinferRoot : _rootTxt.Text.Trim();
+
+    private void ApplyPreset()
+    {
+        if (_applyingDef) return;
+        var name = _presetCombo.Text;
+        var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => p.Name == name);
+        if (preset != null) ApplyDefinition(preset);
+    }
+
+    private void UpdatePreview()
+    {
+        if (_previewTxt == null || _applyingDef) return;
+        try { _previewTxt.Text = RunnerTemplate.Generate(ReadDefinitionFromUi(), ReadSettingsRoot()); }
+        catch (Exception ex) { _previewTxt.Text = $"Preview error: {ex.Message}"; }
+    }
+
+    private void SaveRunnerFromStudio()
+    {
+        var def = ReadDefinitionFromUi();
+        var folder = _studioSaveTxt.Text.Trim();
+        var fileName = _fileNameTxt.Text.Trim();
+        if (string.IsNullOrWhiteSpace(folder)) { MessageBox.Show("Choose a save folder first.", "Runner Studio"); return; }
+        if (string.IsNullOrWhiteSpace(fileName) || !fileName.EndsWith(".bat", StringComparison.OrdinalIgnoreCase))
+            fileName = $"run-{RunnerTemplate.Slug(def.Name)}.bat";
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, fileName);
+        if (File.Exists(path) && MessageBox.Show($"Overwrite {path}?", "Runner Studio", MessageBoxButtons.YesNo) != DialogResult.Yes) return;
+        File.WriteAllText(path, RunnerTemplate.Generate(def, ReadSettingsRoot()));
+        Log($"Saved runner: {path}");
+
+        var wire = Presets.WireIdOf(def);
+        if (_addToModelsChk.Checked && !string.IsNullOrWhiteSpace(wire))
+        {
+            ReadGridToStore();
+            var existing = _store.Models.FirstOrDefault(m => string.Equals(m.WireId, wire, StringComparison.OrdinalIgnoreCase));
+            if (existing == null)
+                _store.Models.Add(new ModelEntry { Name = def.Name, WireId = wire, RunnerPath = path, Enabled = true, StandardGenerated = true });
+            else { existing.RunnerPath = path; existing.Name = def.Name; }
+            Store.Save(_store);
+            SyncModelsUi();
+            Log($"Model table updated: {wire} -> {fileName}");
+        }
+        if (_shortcutChk.Checked) CreateShortcut(path);
+        MessageBox.Show($"Runner saved:\n{path}\n\nWire model-id: {wire}", "Runner Studio");
+    }
+
+    private void ImportBat()
+    {
+        using var d = new OpenFileDialog { Filter = "Batch files (*.bat)|*.bat", InitialDirectory = _store.Settings.SaveRunnersFolder };
+        if (d.ShowDialog() != DialogResult.OK) return;
+        var def = RunnerTemplate.TryImport(d.FileName);
+        if (def == null) { MessageBox.Show("This .bat was not generated by Runner Studio (no NRDEF block), so its parameters can't be imported.\nUse it as-is via the model table's runner path.", "Runner Studio"); return; }
+        ApplyDefinition(def);
+        Log($"Imported runner definition from {d.FileName}");
+    }
+
+    private void ValidateRunner()
+    {
+        _studioResultTxt.Text = "Validating (print-settings, no server start)…";
+        var def = ReadDefinitionFromUi();
+        var folder = _studioSaveTxt.Text.Trim();
+        Directory.CreateDirectory(folder);
+        var tmp = Path.Combine(folder, $".validate-{RunnerTemplate.Slug(def.Name)}.bat");
+        File.WriteAllText(tmp, RunnerTemplate.Generate(def, ReadSettingsRoot()));
+        Task.Run(() =>
+        {
+            string output;
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c \"\"{tmp}\"\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    WorkingDirectory = ReadSettingsRoot(),
+                };
+                psi.Environment["NINFER_PRINT_SETTINGS"] = "on";
+                psi.Environment["NINFER_PORT"] = _store.Settings.InternalPort.ToString();
+                psi.Environment["NINFER_STOP_PORT"] = _store.Settings.InternalPort.ToString();
+                psi.Environment["NINFER_HOST"] = "127.0.0.1";
+                using var p = Process.Start(psi);
+                output = p!.StandardOutput.ReadToEnd() + p.StandardError.ReadToEnd();
+                if (!p.WaitForExit(60000)) { try { p.Kill(entireProcessTree: true); } catch { } output += "\n[validation timed out after 60s]"; }
+            }
+            catch (Exception ex) { output = "Validation failed: " + ex.Message; }
+            try { File.Delete(tmp); } catch { }
+            if (IsHandleCreated) BeginInvoke(() => _studioResultTxt.Text = output);
+        });
+    }
+
+    private void CreateShortcut(string batPath)
+    {
+        try
+        {
+            var desktop = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
+            var name = Path.GetFileNameWithoutExtension(batPath) + ".lnk";
+            var link = Path.Combine(desktop, name);
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) throw new Exception("WScript.Shell unavailable");
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            dynamic sc = shell.CreateShortcut(link);
+            sc.TargetPath = batPath;
+            sc.WorkingDirectory = Path.GetDirectoryName(batPath);
+            sc.IconLocation = Application.ExecutablePath + ",0"; // same icon as the app
+            sc.Save();
+            Log($"Desktop shortcut created: {link}");
+        }
+        catch (Exception ex) { Log($"Shortcut creation failed: {ex.Message}"); }
+    }
+}

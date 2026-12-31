@@ -1,0 +1,492 @@
+# NInfer Autorun
+
+A Windows tray application that puts an automatic model-switching proxy in front of
+[NInfer](https://github.com/ashalliants/ninfer-3090), so OpenAI-compatible clients can
+keep talking to a single endpoint while the app loads whichever model each request asks for.
+
+Instead of manually starting and stopping `ninfer-serve.exe` (and its `.bat` launchers)
+every time you want a different model, clients point at the Autorun listen port
+(`http://localhost:8081/v1` by default). When a request arrives naming a model that is
+not currently loaded, Autorun drains in-flight requests, stops the current server,
+launches the mapped runner `.bat` on a private internal port, waits for it to become
+ready, and then streams the original request through unchanged.
+
+With one listener in place, tools such as OpenCode, Kilo Code, Continue, Aider, or any
+OpenAI-compatible client can switch between several locally-hosted, very large models
+without you babysitting batch files.
+
+---
+
+## Table of contents
+
+- [Features](#features)
+- [How it works](#how-it-works)
+- [Requirements](#requirements)
+- [Quick start](#quick-start)
+- [Configuration](#configuration)
+- [Model table](#model-table)
+- [Runner Studio](#runner-studio)
+- [Built-in presets](#built-in-presets)
+- [HTTP API](#http-api)
+- [Command-line flags](#command-line-flags)
+- [Client setup](#client-setup)
+- [Building from source](#building-from-source)
+- [Project structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+- [Security notes](#security-notes)
+- [Acknowledgements](#acknowledgements)
+
+---
+
+## Features
+
+- **Transparent model switching.** Chat requests (`POST /v1/chat/completions`,
+  `/v1/responses`, `/v1/completions`) are inspected for their `model` field. If that
+  model is not already loaded, Autorun launches its runner automatically and holds the
+  request until the model is ready, then forwards the request verbatim.
+- **No interrupted generations.** Before killing a running server to load another
+  model, Autorun waits for in-flight chat requests to finish (up to 120 seconds)
+  instead of cutting a streaming response in half.
+- **Switch cooldown.** A configurable minimum gap (default 60 s) between loads of
+  *different* models prevents thrashing when a client bounces between models.
+  Requests for the already-loaded model are never delayed.
+- **Concurrent-request joining.** Simultaneous requests for the same not-yet-loaded
+  model join one load instead of spawning duplicate server processes.
+- **Honest health probing.** The proxy distinguishes *ok*, *loading*, *busy*, and
+  *unreachable* (via `GET /v1/models` on the internal port) so a busy-but-correct
+  server is never pointlessly restarted.
+- **`GET /v1/models` catalog.** When nothing is loaded yet, the proxy returns your
+  whole model table as the model list, so client-side model discovery/pickers work
+  before the first request.
+- **Runner Studio.** A visual editor that generates standardized runner `.bat` files
+  in two modes — via NInfer's own `run.bat`, or by invoking `ninfer-serve.exe`
+  directly — with a live preview, `.bat` re-import (embedded `NRDEF` definition),
+  validation via `--print-settings`, optional add-to-model-table, and optional desktop
+  shortcuts.
+- **Built-in presets.** Six known-good runner configurations are generated on first
+  run (see [presets](#built-in-presets)); you can also create your own.
+- **NInfer auto-install.** On startup, if `ninfer-serve.exe` / `run.bat` are missing
+  from the configured root, the latest Windows release is downloaded from GitHub and
+  unpacked — your `models`, runners, and context-store folders are preserved.
+- **Embedded NInfer dashboard.** The **NInfer Web** tab hosts a WebView2 browser
+  pointed at the internal dashboard (`http://127.0.0.1:<internal>/dashboard`), with
+  auto-reload when the loaded model changes, plus an "Open in browser" button.
+- **System tray.** Closing the window hides to the tray (configurable). The tray menu
+  offers *Open NInfer Web*, *Load model* (any enabled model), *Stop NInfer*,
+  *Restart listener*, and *Exit*. Tray balloon notifications announce completed loads.
+- **Start with Windows.** Optional logon autostart (hidden to tray) via a Task
+  Scheduler task, with an `HKCU\...\Run` registry fallback if the task cannot be
+  created.
+- **Firewall helper.** One button requests an elevated Windows Firewall inbound rule
+  for the listen port so other machines on your LAN can reach the proxy.
+- **Safe stop script.** Generated runners ship with `stop-ninfer-on-port.ps1`, which
+  stops only `ninfer-serve.exe` processes bound to the target port and refuses to
+  kill unrelated processes holding that port.
+- **Single instance.** Launching the app again while it is running in the tray exits
+  immediately instead of starting a second listener.
+
+## How it works
+
+```
+Client (OpenCode, curl, …)
+   │  POST /v1/chat/completions   {"model": "qwen3.8-27b", …}
+   ▼
+┌──────────────────────────────┐      ┌───────────────────────────────┐
+│ NInfer Autorun proxy         │      │ NInfer server (ninfer-serve)  │
+│ listen :8081  (0.0.0.0/LAN)  │─────▶│ internal :8082 (127.0.0.1)    │
+└──────────────────────────────┘      └───────────────────────────────┘
+   ▲ reads "model", checks /v1/models on :8082
+   │   • already serving that model → forward immediately
+   │   • busy serving it            → forward (no restart)
+   │   • loading it                 → wait for readiness, then forward
+   │   • something else / nothing   → drain in-flight → apply cooldown →
+   │                                   run mapped .bat with
+   │                                   NINFER_HOST=127.0.0.1
+   │                                   NINFER_PORT=<internal>
+   │                                   poll /v1/models until ready → forward
+```
+
+Key behaviors:
+
+1. **Routing table.** Each enabled row maps a *wire model id* (the exact `model`
+   string clients send) to a runner `.bat`. Matching is case-insensitive.
+2. **Probing.** Readiness is determined by `GET http://127.0.0.1:<internal>/v1/models`.
+   A `503` body mentioning `model_loading`, a timeout while the server is busy, and a
+   clean model id are treated as distinct states.
+3. **Draining.** The proxy counts in-flight chat requests it is forwarding. A model
+   switch first waits for that count to reach zero (up to 120 s) so a live generation
+   is not severed.
+4. **Cooldown.** After waiting out any in-flight requests, if a different model was
+   loaded within the cooldown window (and the load was not manual), the switch waits
+   out the remainder instead of failing the request.
+5. **Launching.** The runner is spawned via `cmd.exe /c` with inherited `NINFER_*`
+   variables stripped, then `NINFER_PORT` / `NINFER_STOP_PORT` set to the internal
+   port and `NINFER_HOST=127.0.0.1`. Stdout/stderr are mirrored to the app log and to
+   `<save-runners-folder>\..\autorun\runner-<model>.log`. Stdin is closed immediately
+   so a runner stuck on `pause` after a failure exits instead of hanging. If the
+   runner process exits before the model becomes ready, the load fails fast with a
+   pointer to that log; otherwise the load timeout (default 180 s) applies.
+6. **Forwarding.** Requests are relayed over raw TCP to `127.0.0.1:<internal>` with
+   bodies, headers (minus hop-by-hop ones), chunked encoding, and streaming responses
+   preserved. Non-chat paths (e.g. embeddings or other NInfer endpoints) are forwarded
+   as-is without triggering a model switch.
+
+## Requirements
+
+| Requirement | Notes |
+| --- | --- |
+| Windows 10/11 (x64) | The app, batch runners, and `stop-ninfer-on-port.ps1` are Windows-only. |
+| .NET 8 runtime (or SDK to build) | `Microsoft.NETCore.App` 8.0 and `Microsoft.WindowsDesktop.App` 8.0. A self-contained publish avoids this (see [Building](#building-from-source)). |
+| Microsoft Edge WebView2 Runtime | Used by the embedded **NInfer Web** tab; normally already present on Windows 10/11. If missing, that tab degrades gracefully and suggests the external browser. |
+| NInfer | Auto-downloaded on first run from [`ashalliants/ninfer-3090`](https://github.com/ashalliants/ninfer-3090) releases (Windows x64 zip) into the configured root — or install it yourself and point the app at it. Requires a suitable NVIDIA GPU/vRAM setup for the models you load. |
+| Models | `.ninfer` artifacts under `<ninfer-root>\models`. None are bundled. |
+
+No internet access is needed after the one-time NInfer download (unless you use
+**Download NInfer** to update).
+
+## Quick start
+
+1. **Clone and build** (or use a published build):
+
+   ```powershell
+   git clone https://github.com/JayDescalsota/ninfer_autloader.git
+   cd ninfer_autloader
+   dotnet publish src\NInferAutorun\NInferAutorun.csproj -c Release -r win-x64 --self-contained false -o publish
+   ```
+
+2. **Run** `publish\NInferAutorun.exe`.
+
+   - On first launch, six standard preset runners are generated into the save-runners
+     folder (default `D:\models\ninfer\autorun-runners`) and added to the model table
+     if their model ids are not already present.
+   - If NInfer is not found at the configured root (default `D:\models\ninfer`),
+     the latest release is downloaded automatically. Watch the **Control** tab log.
+   - The listener starts automatically once the install check finishes.
+
+3. **Point a client at the proxy:**
+
+   ```
+   Base URL:  http://localhost:8081/v1
+   API key:   ninfer-autorun        (any value — the proxy does not authenticate)
+   Model:     one of your wire model ids, e.g. qwen3.8-27b
+   ```
+
+4. **Send a test request:**
+
+   ```powershell
+   curl http://localhost:8081/v1/chat/completions `
+     -H "Content-Type: application/json" `
+     -d '{"model":"qwen3.8-27b","messages":[{"role":"user","content":"Hello"}]}'
+   ```
+
+   The first request for a model triggers a load (watch the log for
+   `Loading '…'` → `Loaded '…'`) and may take as long as the load timeout; subsequent
+   requests for the same model are forwarded immediately.
+
+5. **Use the UI:**
+
+   - **Control** — listener start/stop/restart, manual model load, live status, the
+     model routing table, and the log.
+   - **Runner Studio** — create/edit standardized runner `.bat` files.
+   - **NInfer Web** — embedded NInfer dashboard for the currently loaded model.
+   - **Settings** — installation folders, proxy ports/behavior, app behavior.
+
+   Closing the window hides the app to the tray; use the tray icon's **Exit** to quit.
+
+## Configuration
+
+Settings persist as JSON at:
+
+```
+%LOCALAPPDATA%\NInferAutorun\settings.json
+```
+
+(WebView2 profile data lives alongside it under `...\NInferAutorun\WebView2\`.)
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `NinferRoot` | `D:\models\ninfer` | Where NInfer lives: `ninfer-serve.exe`, `run.bat`, `models\`, profiles. |
+| `SaveRunnersFolder` | `D:\models\ninfer\autorun-runners` | Where generated `.bat` runners (and their shortcuts) are saved. Runner logs go to `<this folder>\..\autorun\`. |
+| `NinferRepoUrl` | `https://github.com/ashalliants/ninfer-3090` | GitHub repo used to fetch the latest Windows release. Edit owner/name to use a fork. |
+| `ListenPort` | `8081` | Port clients connect to. Restart the listener after changing. |
+| `InternalPort` | `8082` | Port NInfer itself runs on (loopback only, reached via the proxy). Restart the listener after changing. |
+| `BindAllInterfaces` | `true` | Bind `0.0.0.0` (LAN-reachable) vs `127.0.0.1` (this PC only). |
+| `LoadTimeoutSeconds` | `180` | Seconds to wait for a model to finish loading before reporting failure. |
+| `ModelSwitchCooldownSeconds` | `60` | Minimum seconds between loading *different* models (`0` = off). Manual loads bypass it. |
+| `NotifyOnLoad` | `true` | Tray balloon notification when a model finishes loading. |
+| `CloseHidesToTray` | `true` | Closing the window hides to tray instead of quitting. |
+| `PreloadWireId` | `""` (none) | Model id loaded automatically at startup; empty = lazy (load on first request). |
+
+Notes:
+
+- Changing folders/ports in **Settings** requires **Save settings**; port changes
+  additionally require restarting the listener (**Control → Restart listener**).
+- The `NInfer root` and `Save runners folder` defaults assume a `D:` models drive;
+  adjust them if your NInfer install lives elsewhere.
+- **Download NInfer (latest release)** re-downloads and overwrites binaries/scripts
+  but preserves `models\`, `autorun\`, `autorun-runners\`, and `ctx-store*` folders.
+  A missing `stop-ninfer-on-port.ps1` is restored from the app's embedded copy.
+
+## Model table
+
+The **Control** tab grid is the routing table: *wire model-id → runner `.bat`*.
+
+- **Name** — friendly label shown in dropdowns/tray.
+- **Model id (as sent by clients)** — the exact `model` string clients must send.
+- **Runner .bat** — any batch file that starts NInfer with the desired model/options.
+  Standard generated runners live in the save-runners folder and are named in the
+  **Enabled** column's table (`StandardGenerated`).
+- **Enabled** — disabled rows are ignored by the proxy, combos, and tray menu.
+
+Use **Add row** / **Remove row** / **Browse runner…**, then **Save model table**.
+Rows with neither a model id nor a runner path are dropped on save.
+
+## Runner Studio
+
+Generates `.bat` files from a `RunnerDefinition`. Every form edit updates a live
+preview of the exact file that will be written.
+
+### Two launch modes
+
+| Mode | How it launches | Use when |
+| --- | --- | --- |
+| `runbat` | Sets `NINFER_*` environment variables (explicitly clearing unset ones so stray variables cannot leak in), then calls `<ninfer-root>\run.bat <modelKey> [profile]`. | You want NInfer's own `run.bat` mapping (its tuned profiles, VRAM headroom logic, etc.). |
+| `direct` | Invokes `<ninfer-root>\ninfer-serve.exe "<artifact>"` with explicit flags built from the form. | You need full control, or `run.bat` injects flags your server build rejects. |
+
+Both modes:
+
+- Honor `NINFER_HOST` / `NINFER_PORT` from the environment (the proxy sets them to
+  `127.0.0.1` / the internal port), falling back to the definition's standalone
+  host/port when run by hand.
+- Stop any existing NInfer on the target port first via `stop-ninfer-on-port.ps1`
+  (skipped when `NINFER_PRINT_SETTINGS=on`, used for validation).
+- Embed a machine-readable `rem NRDEF: …` JSON line so a generated `.bat` can be
+  **re-imported** into Runner Studio later (**Import .bat…**). Batch files without an
+  `NRDEF` block can still be used directly as model-table runners — they just cannot
+  be edited in the Studio.
+
+### Form fields
+
+Preset, runner name, model artifact (`.ninfer` under `<root>\models`, auto-applies a
+matching preset), artifact path, launch mode, profile (`tuned`/`int8`/`c8`/`none` —
+in direct mode this becomes `--profile`), `run.bat` model key, server model-id
+(`--model-id` / `NINFER_MODEL_ID`), host, standalone port, context tokens, fit
+floor (`0` = off), direct-mode KV capacity (`0` = same as context), KV dtype
+(blank = auto; e.g. `rk4v4`, `k8i4`, `int8`, `bf16`), speculation (blank = auto;
+`mtp`, `dflash2`, …), draft tokens, prefill chunk, concurrency, host-context MiB,
+VRAM headroom (`-1` = unset), vision (`auto`/`on`/`off`), vision residency
+(`overlay`/`resident`), draft-model folder, extra serve flags (direct mode, appended
+verbatim), and extra `KEY=VALUE` env lines (runbat mode).
+
+**Save runner** writes the `.bat`, optionally creates a desktop shortcut (same icon
+as the app), and optionally adds/updates the model-table row
+(`wire id = server model-id if set, else the preset/run.bat key mapping`).
+**Validate (--print-settings)** writes a temporary copy, runs it with
+`NINFER_PRINT_SETTINGS=on` (no server start, no port stopping), and shows the
+resolved settings output — handy for catching flag errors before saving.
+
+## Built-in presets
+
+Generated on first run into the save-runners folder (missing files only) and added to
+the model table when their wire id is not already present. Paths assume the default
+NInfer root; they are built from your configured root.
+
+| Runner file | Name | Mode | Wire model id | Highlights |
+| --- | --- | --- | --- | --- |
+| `run-qwen38-262k.bat` | Qwen 3.8 27B 262K | direct | `qwen3.8-27b` | `--profile tuned --prefer spec=mtp`, 262144 ctx, 4096 prefill chunk. Direct mode is deliberate: `run.bat` injects `--vram-headroom-mib 1229`, which this server rejects without `--fit-context`. |
+| `run-qwen36-262k.bat` | Qwen 3.6 35B-A3B 262K | runbat (`qwen36-35b-a3b`) | `qwen3.6-35b-a3b` | 262144 ctx, 163840 fit floor, `mtp`, chunk 4096, concurrency 1. |
+| `run-glimmer-72k.bat` | Glimmer 1.5 XXX 72K | runbat (`glimmer15-uncensored`) | `Muse-Glimmer-1.5-30B-Uncensored-72K-NInfer-3090` | 72704 ctx, `k8i4` KV, vision on (overlay), loopback host. |
+| `run-glimmer-202k.bat` | Glimmer 1.5 XXX 202K | runbat (`glimmer15-uncensored`) | `Muse-Glimmer-1.5-30B-Uncensored-202K-NInfer-3090` | 201728 ctx, `k8i4`, `dflash2`, VRAM headroom 0, vision on (overlay). |
+| `run-qwen4-256k.bat` | Qwen4 XXX 256K (direct) | direct | `Qwen4-35B-A3B-Uncensored-UD-IQ4_XS` | 262144 ctx, `int8` KV, `mtp` (2 draft tokens), ngram volume, partial-RAM residency, context store, etc. via extra flags. |
+| `run-inkling2-mini.bat` | Inkling 2 Mini (direct) | direct | `Inkling-2-Mini` | 110592 ctx, `dflash2` with draft-model folder, vision on (overlay). |
+
+Regenerate them headlessly at any time with `--generate-runners` (see below); existing
+files are never overwritten, so edit the generated `.bat`s freely or delete them to
+have the Studio defaults recreated.
+
+## HTTP API
+
+All traffic goes to the listen port. Everything not listed here is forwarded unchanged
+to the internal NInfer port.
+
+| Endpoint | Description |
+| --- | --- |
+| `POST /v1/chat/completions`, `POST /v1/responses`, `POST /v1/completions` | Reads the JSON `model` field, ensures that model is loaded (switching if needed), then forwards. Missing/unknown model → `400`/`503` with an `autorun:` error message. |
+| `GET /v1/models` | If a model is loaded, forwarded to NInfer. Otherwise returns your enabled model table as an OpenAI-style list (`owned_by: ninfer-autorun`) so picker/discovery flows work. |
+| `GET /autorun/status` | JSON: `{ listening, listenPort, internalPort, loaded, loading }`. |
+| `POST /autorun/load` | Body `{"model": "<wire-id>"}`. Ensures that model is loaded; `200 {"loaded": …}` on success, `503` with an `autorun:` error otherwise. |
+
+The proxy does not authenticate requests, honours `100-continue`, `Content-Length`
+and chunked request bodies, and streams responses through as they arrive.
+
+## Command-line flags
+
+| Flag | Behavior |
+| --- | --- |
+| `--tray` / `--hidden` | Start hidden in the system tray (used by the autostart entry). |
+| `--generate-runners` | Headless: generate any missing standard preset runners, save settings, print what was made, and exit. |
+| `--check-ninfer` | Headless: ensure NInfer is installed in the configured root (downloads the latest release if missing). Prints `NInfer OK.` / `NInfer NOT installed.` and exits `0`/`1`. |
+
+Example (useful after editing `settings.json` by hand):
+
+```powershell
+.\NInferAutorun.exe --generate-runners
+.\NInferAutorun.exe --check-ninfer; echo "exit code: $LASTEXITCODE"
+```
+
+## Client setup
+
+Point any OpenAI-compatible client at `http://<host>:8081/v1` with **any** API key
+(e.g. `ninfer-autorun`) and use a wire model id from your model table as the model
+name. For LAN clients use the PC's LAN IP instead of `localhost`, keep
+**Listen on all interfaces** enabled, and allow the firewall rule (next section).
+
+Example — OpenCode (`~/.config/opencode/opencode.json`, merged into your existing
+config; preserving your other settings):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ninfer/qwen3.8-27b",
+  "provider": {
+    "ninfer": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NInfer Autorun",
+      "options": {
+        "baseURL": "http://localhost:8081/v1",
+        "apiKey": "ninfer-autorun"
+      },
+      "models": {
+        "qwen3.8-27b": {
+          "name": "Qwen 3.8 27B 262K",
+          "limit": { "context": 262144, "output": 32768 }
+        }
+      }
+    }
+  }
+}
+```
+
+Equivalent manual configuration works for other file-based tools (Kilo Code, Continue,
+Aider, Zed, Codex CLI, Tabby, Claude Code via its Anthropic-compatible endpoint —
+note Claude Code expects the server *root* URL, since it appends `/v1/messages`
+itself): set the OpenAI-compatible base URL to `http://<host>:8081/v1`, the key to
+any value, and register each wire model id exactly as it appears in your model table.
+GUI-only tools (Cursor, Cline, Roo Code, Windsurf/Devin) accept the same values in
+their provider settings.
+
+> Tip: model keys in a client must match the proxy's wire ids exactly (matching is
+> case-insensitive on the proxy side, but pickers usually treat them case-sensitively).
+
+## Building from source
+
+Requires the .NET 8 SDK on Windows.
+
+```powershell
+# Build
+dotnet build src\NInferAutorun\NInferAutorun.csproj -c Release
+
+# Publish a framework-dependent build (needs Microsoft.NETCore.App 8.0 +
+# Microsoft.WindowsDesktop.App 8.0 and the WebView2 runtime at run time)
+dotnet publish src\NInferAutorun\NInferAutorun.csproj -c Release -r win-x64 --self-contained false -o publish
+
+# Or publish self-contained (no .NET runtime prerequisite)
+dotnet publish src\NInferAutorun\NInferAutorun.csproj -c Release -r win-x64 --self-contained true -o publish-selfcontained
+```
+
+Dependencies (see `NInferAutorun.csproj`): `Microsoft.Web.WebView2` 1.0.2792.45.
+Target framework: `net8.0-windows`, WinForms (`WinExe`), nullable enabled, app icon
+`app.ico` embedded. `stop-ninfer-on-port.ps1` is embedded as a resource and dropped
+into the NInfer root when missing.
+
+Optional: rebuild the app icon with `tools\make-ico.ps1` (edit the hard-coded
+destination path if your clone lives elsewhere) or `tools\make-icon.ps1`, using
+`assets\icon-reload.png` as the source image.
+
+## Project structure
+
+```
+ninfer_autloader/
+├── README.md
+├── assets/
+│   └── icon-reload.png            # source artwork for the app icon
+├── publish/                       # `dotnet publish` output (git-ignored)
+├── src/
+│   └── NInferAutorun/
+│       ├── NInferAutorun.csproj   # net8.0-windows WinForms project
+│       ├── Program.cs             # entry point, single-instance, headless flags
+│       ├── Form1.cs               # WinForms UI: Control / Runner Studio /
+│       │                          #   NInfer Web / Settings tabs, tray, autostart
+│       ├── ProxyEngine.cs         # TCP HTTP proxy, model switching, runners
+│       ├── Models.cs              # settings/store, RunnerDefinition + template,
+│       │                          #   built-in presets
+│       ├── NinferSetup.cs         # first-run/update download of NInfer releases
+│       ├── Connectors.cs          # IDE/app connector definitions & config merges
+│       ├── stop-ninfer-on-port.ps1# embedded helper shipped into the NInfer root
+│       └── app.ico
+└── tools/
+    ├── make-ico.ps1               # build multi-size app.ico from a PNG
+    └── make-icon.ps1              # icon generation helper
+```
+
+## Troubleshooting
+
+- **`unknown model '<id>'`** — the requested id matches no enabled model-table row.
+  Check the id spelling and that the row is enabled and saved.
+- **Load times out** — increase **Load timeout** in Settings; check
+  `<save-runners-folder>\..\autorun\runner-<model>.log` and the Control-tab log for
+  the runner's own errors (missing artifact, bad flags, port conflicts).
+- **`runner … exited before becoming ready`** — the `.bat` finished without the
+  server coming up (usually a bad flag or missing model file). The log path in the
+  error is authoritative. Reproduce manually by running the `.bat` in a terminal.
+- **Validate first** — in Runner Studio, **Validate (--print-settings)** resolves the
+  exact command line without starting a server; most flag mistakes show up there.
+- **Port held by another process** — generated runners refuse to kill non-NInfer
+  processes and exit with a clear message. Free the port or change
+  `NINFER_PORT` / the internal port in Settings. Use **Control → Stop NInfer** to
+  stop whatever NInfer currently owns the internal (or listen) port.
+- **Requests seem delayed on a switch** — this is the switch cooldown and/or the
+  in-flight drain working as designed; they are visible in the log. Manual loads
+  (dashboard dropdown, tray) bypass the cooldown.
+- **Dashboard blank / "not reachable yet"** — normal until a model is loaded; the
+  view appears automatically. If it stays blank, use **Open in browser**, and check
+  that the WebView2 runtime is installed.
+- **LAN clients cannot connect** — enable **Listen on all interfaces**, restart the
+  listener, and click **Allow firewall** (approve the UAC prompt) on the Control tab.
+- **Wrong model loads** — confirm the wire id the client sends (`model` field) matches
+  a row exactly; remember the server-reported id (`/v1/models` on the internal port)
+  is what the proxy waits for, so a runner whose `--model-id` differs from the table
+  row will never report ready.
+- **Settings appear ignored** — port/folder edits need **Save settings** and (for
+  ports) a listener restart. `settings.json` can also be edited by hand while the app
+  is closed; the app falls back to defaults if the file is corrupt.
+- **App "does nothing" on launch** — another instance is already running (likely in
+  the tray). Double-click the tray icon, or check with `--check-ninfer` headlessly.
+
+## Security notes
+
+- **No authentication.** The proxy accepts any API key and forwards matching requests.
+  With the default **Listen on all interfaces** enabled, *anyone on your LAN* can use
+  your GPU and load your models. Bind to loopback (`127.0.0.1`) unless you actually
+  serve other machines, and keep the listener off untrusted networks.
+- **Runners are code.** Model-table entries point at `.bat` files that execute with
+  your privileges; only map runners you trust. The proxy strips inherited `NINFER_*`
+  variables before spawning runners so launch-environment state cannot silently alter
+  a run.
+- **Auto-download.** First-run setup (and **Download NInfer**) fetches the latest
+  release zip from the configured GitHub repo over HTTPS and executes its binaries
+  thereafter. Review the repo (`NinferRepoUrl`) before pointing it at a fork.
+- **Firewall/UAC.** **Allow firewall** and the autostart task creation involve
+  elevated prompts/scheduled tasks; both are explicit user actions.
+- `stop-ninfer-on-port.ps1` only terminates processes named `ninfer-serve.exe` whose
+  command line matches the target port, and refuses to touch other port holders.
+
+## Acknowledgements
+
+- [NInfer](https://github.com/ashalliants/ninfer-3090) (`ashalliants/ninfer-3090`) —
+  the inference server this app fronts, and the source of the auto-installed releases.
+- Microsoft WebView2 (`Microsoft.Web.WebView2`) — embedded dashboard browser.
+- Built with .NET 8 / Windows Forms.
+
+No license file is currently included in this repository; all rights are reserved by
+the repository owner unless stated otherwise.

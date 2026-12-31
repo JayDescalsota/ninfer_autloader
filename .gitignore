@@ -1,0 +1,27 @@
+# Build output
+bin/
+obj/
+publish/
+publish-selfcontained/
+artifacts/
+
+# Visual Studio / Rider
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Test / coverage output
+TestResults/
+coverage/
+*.trx
+
+# Editor noise
+.idea/
+*.swp
+*~
+
+# OS noise
+Thumbs.db
+Desktop.ini
