@@ -1108,7 +1108,10 @@ public sealed class MainForm : Form
         _connModels.Items.Clear();
         foreach (var m in Connectors.Discover(_store.Settings.NinferRoot, _store.Models))
             _connModels.Items.Add(m);
-        for (int i = 0; i < _connModels.Items.Count; i++) _connModels.SetItemChecked(i, true);
+        // Presets start unchecked by default; custom/local entries keep the
+        // previous behaviour and start checked.
+        for (int i = 0; i < _connModels.Items.Count; i++)
+            _connModels.SetItemChecked(i, _connModels.Items[i] is ConnectorModel m && m.Source != "preset");
         _rebuildingConn = false;
         RefreshConnectorPreview();
     }
