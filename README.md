@@ -273,6 +273,14 @@ Both modes:
 
 Preset, runner name, model artifact (`.ninfer` under `<root>\models`, auto-applies a
 matching preset), artifact path, launch mode, profile (`tuned`/`int8`/`c8`/`none` —
+
+The artifact dropdown always lists the built-in preset models (the repo defaults)
+first — even if their `.ninfer` files have not been downloaded yet — followed by any
+other `.ninfer` files found in `<root>\models`. Selecting a preset whose artifact is
+missing prompts to download it via the NInfer install's `download-model.bat <name>`
+(large: roughly 18-30 GB); progress and output appear in the Studio's
+Validation/output pane and the app log. If `download-model.bat` is missing, update
+NInfer from Settings to restore it.
 in direct mode this becomes `--profile`), `run.bat` model key, server model-id
 (`--model-id` / `NINFER_MODEL_ID`), host, standalone port, context tokens, fit
 floor (`0` = off), direct-mode KV capacity (`0` = same as context), KV dtype

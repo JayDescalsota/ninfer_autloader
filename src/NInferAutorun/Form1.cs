@@ -39,6 +39,9 @@ public sealed class MainForm : Form
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
+    private bool _studioReady; // suppress download prompts while the Studio UI is being built
+    private bool _downloadingModel;
+    private string _downloadPromptedFor = ""; // artifact path already prompted for (avoid repeats)
 
     // Connectors tab controls
     private ComboBox _connCombo = null!;
@@ -386,27 +389,133 @@ public sealed class MainForm : Form
             // Auto-apply a matching preset by artifact file name.
             var fn = Path.GetFileName(_artifactTxt.Text);
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
-            if (preset != null) ApplyDefinition(preset);
+            if (preset != null) ApplyDefinition(preset); // prompts to download if the preset artifact is missing
+            else MaybePromptDownloadModel(_artifactTxt.Text);
             UpdatePreview();
         };
         RefreshArtifacts();
         UpdatePreview();
+        _studioReady = true;
     }
 
     private void RefreshArtifacts()
     {
         try
         {
-            var dir = Path.Combine(_store.Settings.NinferRoot, "models");
-            var items = Directory.Exists(dir)
-                ? Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x).ToArray()
-                : Array.Empty<string>();
+            var root = _store.Settings.NinferRoot;
+            var dir = Path.Combine(root, "models");
+            // Repo defaults first: preset artifacts are always listed, even before
+            // they are downloaded, so they can be selected (and downloaded on demand).
+            var items = new List<string>();
+            foreach (var p in Presets.All(root))
+                if (!items.Any(x => string.Equals(x, p.ArtifactPath, StringComparison.OrdinalIgnoreCase)))
+                    items.Add(p.ArtifactPath);
+            if (Directory.Exists(dir))
+                foreach (var f in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+                    if (!items.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
+                        items.Add(f);
             var cur = _artifactCombo.Text;
             _artifactCombo.Items.Clear();
-            _artifactCombo.Items.AddRange(items);
-            if (items.Length > 0) _artifactCombo.Text = items.Contains(cur) ? cur : items[0];
+            _artifactCombo.Items.AddRange(items.ToArray());
+            if (items.Count > 0) _artifactCombo.Text = items.Contains(cur) ? cur : items[0];
         }
         catch { }
+    }
+
+    /// <summary>If a selected preset artifact is missing locally, offer to download it via download-model.bat.</summary>
+    private void MaybePromptDownloadModel(string? artifactPath)
+    {
+        if (!_studioReady || _downloadingModel) return;
+        if (string.IsNullOrWhiteSpace(artifactPath) || File.Exists(artifactPath)) return;
+        if (string.Equals(_downloadPromptedFor, artifactPath, StringComparison.OrdinalIgnoreCase)) return;
+        _downloadPromptedFor = artifactPath;
+        var root = ReadSettingsRoot();
+        var preset = Presets.All(root).FirstOrDefault(p => string.Equals(p.ArtifactPath, artifactPath, StringComparison.OrdinalIgnoreCase));
+        var name = preset?.DownloadName ?? "";
+        if (name.Length == 0) return;
+        var script = new[] { Path.Combine(root, "download-model.bat"), Path.Combine(root, "scripts", "download-model.bat") }.FirstOrDefault(File.Exists);
+        if (script == null)
+        {
+            Log($"Model not downloaded, and no download-model.bat found under {root} (update NInfer to restore it): {artifactPath}");
+            return;
+        }
+        if (MessageBox.Show(this,
+                $"This model is not downloaded yet:\n{Path.GetFileName(artifactPath)}\n\nDownload '{name}' now via download-model.bat?\n\nThis is a large download (roughly 18-30 GB) and can take a while.",
+                "Download model", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        _ = DownloadModelAsync(root, script, name, artifactPath);
+    }
+
+    private void AppendStudioResult(string line)
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                _studioResultTxt.AppendText(line + "\r\n");
+                if (_studioResultTxt.TextLength > 200_000) _studioResultTxt.Text = _studioResultTxt.Text[^100_000..];
+                _studioResultTxt.SelectionStart = _studioResultTxt.TextLength;
+                _studioResultTxt.ScrollToCaret();
+            });
+        }
+        catch { }
+    }
+
+    private async Task DownloadModelAsync(string root, string script, string name, string artifactPath)
+    {
+        _downloadingModel = true;
+        _studioResultTxt.Text = $"Downloading '{name}' via {Path.GetFileName(script)} {name} ... (large download, please wait)\r\n";
+        Log($"Downloading model '{name}' via {script} ...");
+        try
+        {
+            var exit = await Task.Run(() =>
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "cmd.exe",
+                    Arguments = $"/c \"\"{script}\"\" {name}",
+                    WorkingDirectory = root,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                };
+                using var p = Process.Start(psi)!;
+                p.OutputDataReceived += (_, e) => { if (e.Data != null) AppendStudioResult(e.Data); };
+                p.ErrorDataReceived += (_, e) => { if (e.Data != null) AppendStudioResult(e.Data); };
+                p.BeginOutputReadLine();
+                p.BeginErrorReadLine();
+                p.WaitForExit();
+                return p.ExitCode;
+            });
+            RefreshArtifacts();
+            if (exit == 0 && File.Exists(artifactPath))
+            {
+                AppendStudioResult($"Downloaded '{name}'.");
+                Log($"Model '{name}' downloaded to {artifactPath}.");
+            }
+            else if (exit == 0)
+            {
+                AppendStudioResult($"Download finished, but the expected file is still missing:\r\n{artifactPath}\r\nCheck the models folder for the downloaded file name.");
+                Log($"Download of '{name}' finished but {artifactPath} is still missing (downloaded file name may differ).");
+            }
+            else
+            {
+                AppendStudioResult($"Download failed (exit code {exit}). Run download-model.bat {name} manually for details.");
+                Log($"Model download '{name}' failed with exit code {exit}.");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendStudioResult($"Download failed: {ex.Message}");
+            Log($"Model download '{name}' failed: {ex.Message}");
+        }
+        finally
+        {
+            _downloadingModel = false;
+            _downloadPromptedFor = "";
+        }
     }
 
     private string DashboardUrl() => $"http://127.0.0.1:{_store.Settings.InternalPort}/dashboard";
@@ -1139,9 +1248,11 @@ public sealed class MainForm : Form
         }
         finally { _applyingDef = false; }
         UpdatePreview();
+        MaybePromptDownloadModel(d.ArtifactPath);
     }
 
-    private string ReadSettingsRoot() => string.IsNullOrWhiteSpace(_rootTxt.Text) ? _store.Settings.NinferRoot : _rootTxt.Text.Trim();
+    // _rootTxt is created in BuildSettings, after BuildStudio may already apply a preset.
+    private string ReadSettingsRoot() => _rootTxt == null || string.IsNullOrWhiteSpace(_rootTxt.Text) ? _store.Settings.NinferRoot : _rootTxt.Text.Trim();
 
     private void ApplyPreset()
     {

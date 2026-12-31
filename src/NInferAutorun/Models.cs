@@ -72,6 +72,7 @@ public sealed class RunnerDefinition
     public string ModelKey { get; set; } = "";          // run.bat key (runbat mode)
     public string Profile { get; set; } = "tuned";      // run.bat profile arg
     public string ArtifactPath { get; set; } = "";      // .ninfer file (direct mode / info)
+    public string DownloadName { get; set; } = "";      // upstream download-model.bat name ("" = not downloadable)
     public string ServerModelId { get; set; } = "";     // --model-id / NINFER_MODEL_ID
     public string Host { get; set; } = "0.0.0.0";
     public int StandalonePort { get; set; } = 8081;
@@ -234,6 +235,7 @@ public static class Presets
             Name = "Qwen 3.8 27B 262K", Mode = "direct", ModelKey = "qwen38-27b",
             ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b.ninfer"),
             ServerModelId = "qwen3.8-27b", DirectProfile = "tuned",
+            DownloadName = "qwen38-27b",
             ExtraFlags = "--prefer spec=mtp",
             Context = 262144, PrefillChunk = 4096,
             SuggestedFileName = "run-qwen38-262k.bat",
@@ -242,6 +244,7 @@ public static class Presets
             Name = "Qwen 3.6 35B-A3B 262K", Mode = "runbat", ModelKey = "qwen36-35b-a3b",
             ArtifactPath = Path.Combine(root, "models", "qwen3_6_35b_a3b.ninfer"),
             Context = 262144, FitContext = 163840, Spec = "mtp", PrefillChunk = 4096, Concurrency = 1,
+            DownloadName = "qwen36-35b-a3b",
             SuggestedFileName = "run-qwen36-262k.bat",
         },
         new RunnerDefinition {
@@ -250,6 +253,7 @@ public static class Presets
             ServerModelId = "Muse-Glimmer-1.5-30B-Uncensored-72K-NInfer-3090",
             Host = "127.0.0.1", Context = 72704, FitContext = 32768, KvDtype = "k8i4",
             Vision = "on", VisionResidency = "overlay",
+            DownloadName = "glimmer15-uncensored",
             SuggestedFileName = "run-glimmer-72k.bat",
         },
         new RunnerDefinition {
@@ -260,10 +264,11 @@ public static class Presets
             Spec = "dflash2", PrefillChunk = 2048, VramHeadroomMib = 0,
             Vision = "on", VisionResidency = "overlay",
             ExtraEnv = new() { "NINFER_DRAFT_TOKENS=" },
+            DownloadName = "glimmer15-uncensored",
             SuggestedFileName = "run-glimmer-202k.bat",
         },
         new RunnerDefinition {
-            Name = "Qwen4 XXX 256K (direct)", Mode = "direct",
+            Name = "Qwen4 XXX 256K (direct)", Mode = "direct", DownloadName = "qwen4-35b-a3b-iq4-xs",
             ArtifactPath = Path.Combine(root, "models", "qwen4-35b-a3b-uncensored-ud-iq4xs-vision.ninfer"),
             ServerModelId = "Qwen4-35B-A3B-Uncensored-UD-IQ4_XS",
             Context = 262144, KvCapacity = 262144, KvDtype = "int8", Spec = "mtp", DraftTokens = 2,
@@ -276,7 +281,7 @@ public static class Presets
             SuggestedFileName = "run-qwen4-256k.bat",
         },
         new RunnerDefinition {
-            Name = "Inkling 2 Mini (direct)", Mode = "direct",
+            Name = "Inkling 2 Mini (direct)", Mode = "direct", DownloadName = "inkling2-mini",
             ArtifactPath = Path.Combine(root, "models", "inkling2-mini-q8.ninfer"),
             ServerModelId = "Inkling-2-Mini",
             Context = 110592, KvCapacity = 110592, FitContext = 32768, Spec = "dflash2",
