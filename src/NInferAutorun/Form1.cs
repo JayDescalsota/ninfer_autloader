@@ -339,11 +339,10 @@ public sealed class MainForm : Form
                 _artifactTxt.Text = d.FileName;
                 var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase))
                           ?? Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
+                RefreshPresetList(preset?.Name ?? "(custom / blank)");
                 if (preset != null) ApplyDefinition(preset);
                 else
                 {
-                    _applyingDef = true;
-                    try { _presetCombo.Text = "(custom / blank)"; } finally { _applyingDef = false; }
                     _studioIsDefault = false;
                     SetStudioLocked(false);
                     UpdatePreview();
@@ -476,13 +475,12 @@ public sealed class MainForm : Form
             var fn = Path.GetFileName(_artifactTxt.Text);
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase))
                       ?? Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
+            RefreshPresetList(preset?.Name ?? "(custom / blank)");
             if (preset != null) ApplyDefinition(preset); // prompts to download if the preset artifact is missing
             else
             {
                 // Not a default: this is a custom model — unlock every field and
                 // mark the preset selector as custom (values stay, editable).
-                _applyingDef = true;
-                try { _presetCombo.Text = "(custom / blank)"; } finally { _applyingDef = false; }
                 _studioIsDefault = false;
                 SetStudioLocked(false);
                 MaybePromptDownloadModel(_artifactTxt.Text);
@@ -1785,6 +1783,32 @@ public sealed class MainForm : Form
 
     // _rootTxt is created in BuildSettings, after BuildStudio may already apply a preset.
     private string ReadSettingsRoot() => _rootTxt == null || string.IsNullOrWhiteSpace(_rootTxt.Text) ? _store.Settings.NinferRoot : _rootTxt.Text.Trim();
+
+    /// <summary>Show only presets that match the selected artifact (plus custom/blank).
+    /// Prevents applying a preset meant for a different model.</summary>
+    private void RefreshPresetList(string? selectName = null)
+    {
+        if (_presetCombo == null) return;
+        var root = ReadSettingsRoot();
+        var art = _artifactTxt?.Text?.Trim() ?? "";
+        var all = Presets.All(root);
+        var matches = string.IsNullOrWhiteSpace(art)
+            ? all.ToList()
+            : all.Where(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(art), StringComparison.OrdinalIgnoreCase)).ToList();
+        // No artifact selected => show all. Artifact selected but no matching preset => only custom/blank.
+        var prev = selectName ?? _presetCombo.Text;
+        _applyingDef = true;
+        try
+        {
+            _presetCombo.Items.Clear();
+            _presetCombo.Items.Add("(custom / blank)");
+            foreach (var p in matches) _presetCombo.Items.Add(p.Name);
+            var idx = _presetCombo.Items.IndexOf(prev);
+            if (idx < 0) idx = 0;
+            _presetCombo.SelectedIndex = idx;
+        }
+        finally { _applyingDef = false; }
+    }
 
     private void ApplyPreset()
     {
