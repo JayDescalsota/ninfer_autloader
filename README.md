@@ -157,9 +157,9 @@ No internet access is needed after the one-time NInfer download (unless you use
 2. **Run** `publish\NInferAutorun.exe`.
 
    - On first launch, six standard preset runners are generated into the save-runners
-     folder (default `D:\models\ninfer\autorun-runners`) and added to the model table
+     folder (default `<app folder>\ninfer\autorun-runners`) and added to the model table
      if their model ids are not already present.
-   - If NInfer is not found at the configured root (default `D:\models\ninfer`),
+   - If NInfer is not found at the configured root (default `<app folder>\ninfer`),
      the latest release is downloaded automatically. Watch the **Control** tab log.
    - The listener starts automatically once the install check finishes.
 
@@ -205,8 +205,8 @@ Settings persist as JSON at:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `NinferRoot` | `D:\models\ninfer` | Where NInfer lives: `ninfer-serve.exe`, `run.bat`, `models\`, profiles. |
-| `SaveRunnersFolder` | `D:\models\ninfer\autorun-runners` | Where generated `.bat` runners (and their shortcuts) are saved. Runner logs go to `<this folder>\..\autorun\`. |
+| `NinferRoot` | `<app folder>\ninfer` | Where NInfer lives: `ninfer-serve.exe`, `run.bat`, `models\`, profiles. Relative to the folder containing the exe by default. |
+| `SaveRunnersFolder` | `<app folder>\ninfer\autorun-runners` | Where generated `.bat` runners (and their shortcuts) are saved. Runner logs go to `<this folder>\..\autorun\`. |
 | `NinferRepoUrl` | `https://github.com/ashalliants/ninfer-3090` | GitHub repo used to fetch the latest Windows release. Edit owner/name to use a fork. |
 | `ListenPort` | `8081` | Port clients connect to. Restart the listener after changing. |
 | `InternalPort` | `8082` | Port NInfer itself runs on (loopback only, reached via the proxy). Restart the listener after changing. |
@@ -221,8 +221,13 @@ Notes:
 
 - Changing folders/ports in **Settings** requires **Save settings**; port changes
   additionally require restarting the listener (**Control → Restart listener**).
-- The `NInfer root` and `Save runners folder` defaults assume a `D:` models drive;
-  adjust them if your NInfer install lives elsewhere.
+- The `NInfer root` and `Save runners folder` defaults are relative to the app folder
+  (the folder containing `NInferAutorun.exe`): `<app folder>\ninfer` and
+  `<app folder>\ninfer\autorun-runners`, so a fresh install is portable. Point them
+  elsewhere in Settings if your NInfer install/models live on another drive — note the
+  two are independent settings, so update both if you move the root. Existing
+  `settings.json` files are left untouched; delete the file (or edit the paths) to
+  pick up the new defaults.
 - **Download NInfer (latest release)** re-downloads and overwrites binaries/scripts
   but preserves `models\`, `autorun\`, `autorun-runners\`, and `ctx-store*` folders.
   A missing `stop-ninfer-on-port.ps1` is restored from the app's embedded copy.

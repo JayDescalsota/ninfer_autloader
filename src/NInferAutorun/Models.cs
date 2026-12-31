@@ -4,8 +4,13 @@ namespace NInferAutorun;
 
 public sealed class AppSettings
 {
-    public string NinferRoot { get; set; } = @"D:\models\ninfer";
-    public string SaveRunnersFolder { get; set; } = @"D:\models\ninfer\autorun-runners";
+    // Defaults are relative to the app folder (where the exe lives) so a fresh
+    // install is portable: <app>\ninfer\...
+    public static string DefaultNinferRoot() => Path.Combine(AppContext.BaseDirectory, "ninfer");
+    public static string DefaultSaveRunnersFolder() => Path.Combine(DefaultNinferRoot(), "autorun-runners");
+
+    public string NinferRoot { get; set; } = DefaultNinferRoot();
+    public string SaveRunnersFolder { get; set; } = DefaultSaveRunnersFolder();
     public string NinferRepoUrl { get; set; } = "https://github.com/ashalliants/ninfer-3090";
     public int ListenPort { get; set; } = 8081;
     public int InternalPort { get; set; } = 8082;
