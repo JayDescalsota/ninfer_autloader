@@ -287,19 +287,21 @@ public static class Connectors
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
+            // Presets first: several wire ids can share one artifact file.
+            var presets = Presets.All(ninferRoot);
+            foreach (var p in presets)
+            {
+                var wire = Presets.WireIdOf(p);
+                if (seen.Add(wire)) result.Add(new ConnectorModel(p.Name, wire, p.Context, "preset"));
+            }
             var dir = Path.Combine(ninferRoot, "models");
             if (Directory.Exists(dir))
-            {
-                var presets = Presets.All(ninferRoot);
                 foreach (var file in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                 {
-                    var preset = presets.FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(file), StringComparison.OrdinalIgnoreCase));
-                    var model = preset != null
-                        ? new ConnectorModel(preset.Name, Presets.WireIdOf(preset), preset.Context, "preset")
-                        : new ConnectorModel(Humanize(Path.GetFileNameWithoutExtension(file)), Path.GetFileNameWithoutExtension(file), 0, "models folder");
-                    if (seen.Add(model.WireId)) result.Add(model);
+                    if (presets.Any(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(file), StringComparison.OrdinalIgnoreCase))) continue;
+                    var stem = Path.GetFileNameWithoutExtension(file);
+                    if (seen.Add(stem)) result.Add(new ConnectorModel(Humanize(stem), stem, 0, "models folder"));
                 }
-            }
         }
         catch { /* fall through to model table */ }
         foreach (var m in storeModels.Where(m => m.Enabled && !string.IsNullOrWhiteSpace(m.WireId)))

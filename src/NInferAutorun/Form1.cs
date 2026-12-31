@@ -40,6 +40,14 @@ public sealed class MainForm : Form
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
 
+    // Connectors tab controls
+    private ComboBox _connCombo = null!;
+    private TextBox _connPathTxt = null!;
+    private Label _connInfoLbl = null!;
+    private CheckedListBox _connModels = null!;
+    private TextBox _connPreview = null!;
+    private Label _connResultLbl = null!;
+
     // NInfer Web tab controls
     private WebView2? _web;
     private TextBox _dashUrlTxt = null!;
@@ -111,10 +119,12 @@ public sealed class MainForm : Form
         var tabs = new TabControl { Dock = DockStyle.Fill };
         var control = new TabPage("Control");
         var studio = new TabPage("Runner Studio");
+        var connectors = new TabPage("Connectors");
         var ninferWeb = new TabPage("NInfer Web");
         var settings = new TabPage("Settings");
         tabs.TabPages.Add(control);
         tabs.TabPages.Add(studio);
+        tabs.TabPages.Add(connectors);
         tabs.TabPages.Add(ninferWeb);
         tabs.TabPages.Add(settings);
         Controls.Add(tabs);
@@ -179,6 +189,7 @@ public sealed class MainForm : Form
         controlLayout.Controls.Add(logPanel, 0, 3);
 
         BuildStudio(studio);
+        BuildConnectors(connectors);
         BuildNinferWebTab(ninferWeb);
         BuildSettings(settings);
         BuildTray();
@@ -399,6 +410,143 @@ public sealed class MainForm : Form
     }
 
     private string DashboardUrl() => $"http://127.0.0.1:{_store.Settings.InternalPort}/dashboard";
+
+    private bool _rebuildingConn;
+
+    private void BuildConnectors(TabPage page)
+    {
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 4, Padding = new Padding(6) };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        page.Controls.Add(layout);
+
+        var top = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        top.Controls.Add(Lbl("IDE / app:", 90));
+        _connCombo = Cbo(Connectors.All().Select(c => c.Name));
+        _connCombo.Width = 260;
+        top.Controls.Add(_connCombo);
+        top.Controls.Add(Lbl("Config file:", 100));
+        _connPathTxt = new TextBox { Width = 520, ReadOnly = true };
+        top.Controls.Add(_connPathTxt);
+        top.Controls.Add(Btn("Refresh models", (_, _) => RefreshConnectorModels(), 120));
+        layout.Controls.Add(top, 0, 0);
+        layout.SetColumnSpan(top, 2);
+
+        _connInfoLbl = new Label { Dock = DockStyle.Fill, AutoSize = true };
+        layout.Controls.Add(_connInfoLbl, 0, 1);
+        layout.SetColumnSpan(_connInfoLbl, 2);
+
+        _connModels = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
+        _connModels.ItemCheck += (_, _) => { if (!_rebuildingConn) RefreshConnectorPreview(); };
+        layout.Controls.Add(_connModels, 0, 2);
+
+        _connPreview = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9), WordWrap = false };
+        layout.Controls.Add(_connPreview, 1, 2);
+
+        var btnRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        btnRow.Controls.Add(Btn("Write to file", (_, _) => WriteConnector(), 120));
+        btnRow.Controls.Add(Btn("Copy config", (_, _) => { try { Clipboard.SetText(_connPreview.Text); _connResultLbl.Text = "Copied to clipboard."; } catch (Exception ex) { _connResultLbl.Text = $"Copy failed: {ex.Message}"; } }, 120));
+        btnRow.Controls.Add(Btn("Open config file", (_, _) => OpenConnectorFile(), 140));
+        btnRow.Controls.Add(Btn("Open folder", (_, _) => OpenConnectorFolder(), 110));
+        _connResultLbl = new Label { Text = "Models come from the models folder (presets mapped to wire ids). The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
+        btnRow.Controls.Add(_connResultLbl);
+        layout.Controls.Add(btnRow, 0, 3);
+        layout.SetColumnSpan(btnRow, 2);
+
+        _connCombo.SelectedIndexChanged += (_, _) => RefreshConnectorPreview();
+        RefreshConnectorModels();
+    }
+
+    private ConnectorDefinition? SelectedConnector()
+        => Connectors.All().FirstOrDefault(c => string.Equals(c.Name, _connCombo?.SelectedItem?.ToString(), StringComparison.Ordinal));
+
+    private List<ConnectorModel> CheckedConnectorModels()
+    {
+        var list = new List<ConnectorModel>();
+        foreach (int i in _connModels.CheckedIndices)
+            if (i >= 0 && i < _connModels.Items.Count && _connModels.Items[i] is ConnectorModel m) list.Add(m);
+        return list;
+    }
+
+    private void RefreshConnectorModels()
+    {
+        if (_connModels == null) return;
+        _rebuildingConn = true;
+        _connModels.Items.Clear();
+        foreach (var m in Connectors.Discover(_store.Settings.NinferRoot, _store.Models))
+            _connModels.Items.Add(m);
+        for (int i = 0; i < _connModels.Items.Count; i++) _connModels.SetItemChecked(i, true);
+        _rebuildingConn = false;
+        RefreshConnectorPreview();
+    }
+
+    private void RefreshConnectorPreview()
+    {
+        var def = SelectedConnector();
+        if (def == null) return;
+        _connPathTxt.Text = def.ConfigPath ?? "(GUI only — no config file to edit)";
+        _connInfoLbl.Text = $"{def.Description}\nFormat: {def.FormatSummary}";
+        if (def.ConfigPath != null)
+        {
+            var exists = File.Exists(def.ConfigPath);
+            _connInfoLbl.Text += exists ? "\nFile exists — Write merges into it, keeping other settings." : "\nFile does not exist yet — Write creates it.";
+        }
+        var models = CheckedConnectorModels();
+        var port = _store.Settings.ListenPort;
+        _connPreview.Text = def.Preview(models, $"http://127.0.0.1:{port}/v1", $"http://127.0.0.1:{port}");
+    }
+
+    private void WriteConnector()
+    {
+        var def = SelectedConnector();
+        if (def == null || def.ConfigPath == null)
+        {
+            _connResultLbl.Text = "GUI-only connector — follow the steps in the preview.";
+            Log($"Connector {def?.Name}: GUI-only, nothing written.");
+            return;
+        }
+        try
+        {
+            var models = CheckedConnectorModels();
+            if (models.Count == 0) { _connResultLbl.Text = "Check at least one model first."; return; }
+            var port = _store.Settings.ListenPort;
+            var existing = File.Exists(def.ConfigPath) ? File.ReadAllText(def.ConfigPath) : "";
+            var written = def.Write(existing, models, $"http://127.0.0.1:{port}/v1", $"http://127.0.0.1:{port}");
+            Directory.CreateDirectory(Path.GetDirectoryName(def.ConfigPath)!);
+            File.WriteAllText(def.ConfigPath, written);
+            _connResultLbl.Text = $"Written {models.Count} model(s) to {def.ConfigPath}";
+            Log($"Connector {def.Name}: wrote {models.Count} model(s) to {def.ConfigPath}");
+        }
+        catch (Exception ex)
+        {
+            _connResultLbl.Text = $"Write failed: {ex.Message}";
+            Log($"Connector {def.Name} write failed: {ex.Message}");
+        }
+    }
+
+    private void OpenConnectorFile()
+    {
+        var def = SelectedConnector();
+        if (def?.ConfigPath == null) { _connResultLbl.Text = "GUI-only connector — no file to open."; return; }
+        if (!File.Exists(def.ConfigPath)) WriteConnector();
+        if (File.Exists(def.ConfigPath))
+            try { Process.Start(new ProcessStartInfo("notepad.exe", $"\"{def.ConfigPath}\"") { UseShellExecute = true }); }
+            catch (Exception ex) { _connResultLbl.Text = $"Open failed: {ex.Message}"; }
+    }
+
+    private void OpenConnectorFolder()
+    {
+        var def = SelectedConnector();
+        if (def?.ConfigPath == null) { _connResultLbl.Text = "GUI-only connector — no folder."; return; }
+        var dir = Path.GetDirectoryName(def.ConfigPath)!;
+        Directory.CreateDirectory(dir);
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"\"{dir}\"") { UseShellExecute = true }); }
+        catch (Exception ex) { _connResultLbl.Text = $"Open folder failed: {ex.Message}"; }
+    }
 
     private void BuildNinferWebTab(TabPage page)
     {
@@ -833,6 +981,7 @@ public sealed class MainForm : Form
         if (applyAutostart) ApplyAutostart(_autostartChk.Checked);
         RefreshArtifacts();
         SyncModelsUi();
+        if (_connModels != null) RefreshConnectorModels();
         _dashUrlTxt.Text = DashboardUrl();
         Log("Settings saved.");
     }
