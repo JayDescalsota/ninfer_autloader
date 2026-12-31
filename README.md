@@ -329,9 +329,11 @@ preset is auto-applied).
    (`cuda`/`cpu`) and the output name, then **Convert to .ninfer**.
 3. **Setup** — the Windows release ships only the executables, so the first run needs
    **Setup converter**, which fetches the converter `tools/` from GitHub into
-   `<root>\ninfer-tools` and installs the Python packages (`torch`, `numpy`,
-   `huggingface_hub`, `safetensors`) with pip. Python 3.11+ must be on `PATH`
-   (`python` or the `py` launcher). **Check prerequisites** reports the state.
+   `<root>\ninfer-tools`, creates a virtual environment at
+   `<root>\ninfer-tools\venv`, and pip-installs the Python packages (`torch`,
+   `numpy`, `huggingface_hub`, `safetensors`) into that venv — the system Python
+   is never touched. Python 3.11+ must be on `PATH` (`python` or the `py`
+   launcher). **Check prerequisites** reports the state.
 
 ## Built-in presets
 

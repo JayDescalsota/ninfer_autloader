@@ -720,7 +720,8 @@ public sealed class MainForm : Form
         layout.Controls.Add(resultPanel, 0, 2);
 
         UpdateConvHint();
-        _ = CheckPrereqsAsync();
+        // Defer to Shown: BeginInvoke before the window handle exists throws.
+        Shown += async (_, _) => await CheckPrereqsAsync();
     }
 
     private void UpdateConvHint()
@@ -738,21 +739,25 @@ public sealed class MainForm : Form
 
     private string ConvToolsDir() => Path.Combine(ReadSettingsRoot(), "ninfer-tools");
     private string ConvToolsMain() => Path.Combine(ConvToolsDir(), "tools", "convert", "__main__.py");
+    // Packages live in a venv inside the tools folder, never in the system Python.
+    private string ConvVenvDir() => Path.Combine(ConvToolsDir(), "venv");
+    private string ConvVenvPython() => Path.Combine(ConvVenvDir(), "Scripts", "python.exe");
 
     private void AppendConvResult(string line)
     {
-        if (!IsHandleCreated) return;
-        try
+        void Append()
         {
-            BeginInvoke(() =>
-            {
-                _convResultTxt.AppendText(line + "\r\n");
-                if (_convResultTxt.TextLength > 200_000) _convResultTxt.Text = _convResultTxt.Text[^100_000..];
-                _convResultTxt.SelectionStart = _convResultTxt.TextLength;
-                _convResultTxt.ScrollToCaret();
-            });
+            _convResultTxt.AppendText(line + "\r\n");
+            if (_convResultTxt.TextLength > 200_000) _convResultTxt.Text = _convResultTxt.Text[^100_000..];
+            _convResultTxt.SelectionStart = _convResultTxt.TextLength;
+            _convResultTxt.ScrollToCaret();
         }
-        catch { }
+        try { if (IsHandleCreated) BeginInvoke(Append); else Append(); } catch { }
+    }
+
+    private void SetConvStatus(string text)
+    {
+        try { if (IsHandleCreated) BeginInvoke(() => _convStatusLbl.Text = text); else _convStatusLbl.Text = text; } catch { }
     }
 
     private async Task<bool> FindPythonAsync()
@@ -766,22 +771,30 @@ public sealed class MainForm : Form
         return false;
     }
 
-    private async Task<int> RunPythonAsync(string[] args, Action<string> onLine, string? workingDir = null)
+    private async Task<int> RunPythonAsync(string[] args, Action<string> onLine, string? workingDir = null, bool useVenv = true)
     {
+        var venv = useVenv ? ConvVenvPython() : "";
+        if (venv.Length > 0 && File.Exists(venv))
+            return await RunPythonExeAsync(venv, Array.Empty<string>(), args, onLine, workingDir);
         if (_convPython.Length == 0 && !await FindPythonAsync())
         {
             onLine("No Python found. Install Python 3.11 (or any 3.11+) and make sure 'python' is on PATH.");
             return -1;
         }
+        return await RunPythonExeAsync(_convPython, _convPythonArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries), args, onLine, workingDir);
+    }
+
+    private static async Task<int> RunPythonExeAsync(string exe, string[] prefix, string[] args, Action<string> onLine, string? workingDir)
+    {
         return await Task.Run(() =>
         {
             var psi = new ProcessStartInfo
             {
-                FileName = _convPython,
+                FileName = exe,
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardOutput = true, RedirectStandardError = true,
             };
-            if (_convPythonArgs.Length > 0) foreach (var a in _convPythonArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries)) psi.ArgumentList.Add(a);
+            foreach (var a in prefix) psi.ArgumentList.Add(a);
             foreach (var a in args) psi.ArgumentList.Add(a);
             if (workingDir != null) psi.WorkingDirectory = workingDir;
             using var p = Process.Start(psi)!;
@@ -797,17 +810,14 @@ public sealed class MainForm : Form
     {
         if (!await FindPythonAsync())
         {
-            BeginInvoke(() => { if (_convStatusLbl != null) _convStatusLbl.Text = "Python: NOT FOUND — install Python 3.11+ and add it to PATH."; });
+            SetConvStatus("Python: NOT FOUND — install Python 3.11+ and add it to PATH.");
             return;
         }
         var exit = await RunPythonAsync(new[] { "-c", "import torch, numpy, huggingface_hub, safetensors; print('deps ok: torch', torch.__version__, '| numpy', numpy.__version__, '| cuda', torch.cuda.is_available())" }, AppendConvResult);
         var toolsOk = File.Exists(ConvToolsMain());
-        BeginInvoke(() =>
-        {
-            if (_convStatusLbl != null)
-                _convStatusLbl.Text =
-                    $"Python: {_convPython} {_convPythonArgs} | deps (torch/numpy/hf_hub/safetensors): {(exit == 0 ? "ok" : "MISSING — run Setup converter")} | converter tools: {(toolsOk ? "ready" : "missing — run Setup converter")}";
-        });
+        var venvOk = File.Exists(ConvVenvPython());
+        SetConvStatus(
+            $"Python: {(venvOk ? ConvVenvPython() + " (venv)" : $"{_convPython} {_convPythonArgs} (system, venv not created)")} | deps (torch/numpy/hf_hub/safetensors): {(exit == 0 ? "ok" : "MISSING — run Setup converter")} | converter tools: {(toolsOk ? "ready" : "missing — run Setup converter")}");
     }
 
     private async Task SetupConverterAsync()
@@ -853,7 +863,15 @@ public sealed class MainForm : Form
             }
             else AppendConvResult("Converter tools already present; skipping download.");
 
-            AppendConvResult("Installing Python packages: torch numpy huggingface_hub safetensors (first run downloads several hundred MB)...");
+            if (!File.Exists(ConvVenvPython()))
+            {
+                AppendConvResult($"Creating virtual environment in {ConvVenvDir()} (packages stay out of the system Python)...");
+                var vexit = await RunPythonAsync(new[] { "-m", "venv", ConvVenvDir() }, AppendConvResult, useVenv: false);
+                if (vexit != 0) AppendConvResult($"venv creation failed (exit {vexit}); falling back to the system Python's pip.");
+            }
+            else AppendConvResult("Converter venv already present; skipping venv creation.");
+
+            AppendConvResult("Installing Python packages into the venv: torch numpy huggingface_hub safetensors (first run downloads several hundred MB)...");
             var exit = await RunPythonAsync(new[] { "-m", "pip", "install", "--upgrade", "torch", "numpy", "huggingface_hub", "safetensors" }, AppendConvResult);
             AppendConvResult(exit == 0 ? "Package install finished." : $"pip install exited with code {exit}.");
         }
