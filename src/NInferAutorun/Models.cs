@@ -290,6 +290,70 @@ public static class Presets
             Vision = "on", VisionResidency = "overlay",
             SuggestedFileName = "run-inkling2-mini.bat",
         },
+        // Remaining upstream download-model models. run.bat keys use the
+        // server's --profile tuned defaults (lanes, context, KV, spec, vision
+        // are all chosen per model/card by ninfer-serve); direct-only models
+        // carry the flags from their model card / download-model.bat.
+        new RunnerDefinition {
+            Name = "Qwen3.6-27B (direct)", Mode = "direct", DownloadName = "qwen36-27b",
+            ArtifactPath = Path.Combine(root, "models", "qwen3_6_27b.ninfer"),
+            ServerModelId = "qwen3.6-27b",
+            SuggestedFileName = "run-qwen36-27b.bat",
+        },
+        new RunnerDefinition {
+            Name = "Qwen3.8-Flash-Next IQ2_XS", Mode = "runbat", ModelKey = "qwen38-flash-next",
+            ArtifactPath = Path.Combine(root, "models", "qwen4exp-iq2xs-mtp-vision.ninfer"),
+            DownloadName = "qwen38-flash-next",
+            SuggestedFileName = "run-qwen38-flash-next.bat",
+        },
+        new RunnerDefinition {
+            Name = "Qwen3.8-Flash-Next UD-IQ3_XXS", Mode = "runbat", ModelKey = "qwen38-flash-next-iq3",
+            ArtifactPath = Path.Combine(root, "models", "qwen4exp-ud-iq3xxs-mtp-vision.ninfer"),
+            DownloadName = "qwen38-flash-next-iq3",
+            SuggestedFileName = "run-qwen38-flash-next-iq3.bat",
+        },
+        new RunnerDefinition {
+            Name = "Qwen3.8-27B NVFP4 QAD", Mode = "runbat", ModelKey = "qwen38-27b-qad",
+            ArtifactPath = Path.Combine(root, "models", "qwen3_8_27b_nvfp4_qad.ninfer"),
+            DownloadName = "qwen38-27b-qad",
+            SuggestedFileName = "run-qwen38-27b-qad.bat",
+        },
+        new RunnerDefinition {
+            Name = "Qwen4-35B-A3B Q8_0 (V100)", Mode = "direct", DownloadName = "qwen4-35b-a3b",
+            ArtifactPath = Path.Combine(root, "models", "qwen4_35b_a3b_q8_0_vision.ninfer"),
+            ServerModelId = "qwen4-35b-a3b",
+            Context = 1048576, HostContextMib = 32768, Vision = "on",
+            ExtraFlags = $"--ngram-volume \"{Path.Combine(root, "models", "qwen4_35b_a3b_q8_0.ngram")}\"",
+            SuggestedFileName = "run-qwen4-35b-a3b-v100.bat",
+        },
+        new RunnerDefinition {
+            Name = "Qwen4-35B-A3B UD-Q4_K_XL", Mode = "direct", DownloadName = "qwen4-35b-a3b-q4-k-xl",
+            ArtifactPath = Path.Combine(root, "models", "qwen4-35b-a3b-ud-q4_k_xl-mtp.ninfer"),
+            ServerModelId = "qwen4-35b-a3b-q4-k-xl",
+            Context = 32768, KvCapacity = 32768, KvDtype = "int8", Spec = "mtp", DraftTokens = 2,
+            PrefillChunk = 1024, Concurrency = 1,
+            ExtraFlags = "--partial-ram-residency --mtp-joint-acceptance --gdn-async-commit --shared-expert-stream --gdn-head-map --moe-precast-input --prefill-cpu-share 0.4 " +
+                         $"--ngram-volume \"{Path.Combine(root, "models", "qwen4-35b-a3b-ud-q4_k_xl-mtp.ninfer.ngram")}\"",
+            SuggestedFileName = "run-qwen4-35b-a3b-q4-k-xl.bat",
+        },
+        new RunnerDefinition {
+            Name = "Ternary Bonsai 2.5 27B (direct)", Mode = "direct", DownloadName = "bonsai2-27b",
+            ArtifactPath = Path.Combine(root, "models", "bonsai2_5_27b.ninfer"),
+            ServerModelId = "bonsai2-27b",
+            SuggestedFileName = "run-bonsai2-27b.bat",
+        },
+        new RunnerDefinition {
+            Name = "Muse Glimmer 1.5 30B", Mode = "runbat", ModelKey = "glimmer15",
+            ArtifactPath = Path.Combine(root, "models", "glimmer15-vision.ninfer"),
+            DownloadName = "glimmer15",
+            SuggestedFileName = "run-glimmer15.bat",
+        },
+        new RunnerDefinition {
+            Name = "NemoChonk-Nano-95B-A7B", Mode = "runbat", ModelKey = "nemochonk",
+            ArtifactPath = Path.Combine(root, "models", "nemochonk-mxfp4.ninfer"),
+            DownloadName = "nemochonk",
+            SuggestedFileName = "run-nemochonk.bat",
+        },
     };
 
     /// Wire id a preset's runner will report (run.bat keys default to artifact ids).

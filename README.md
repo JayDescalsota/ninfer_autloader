@@ -350,6 +350,29 @@ NInfer root; they are built from your configured root.
 | `run-qwen4-256k.bat` | Qwen4 XXX 256K (direct) | direct | `Qwen4-35B-A3B-Uncensored-UD-IQ4_XS` | 262144 ctx, `int8` KV, `mtp` (2 draft tokens), ngram volume, partial-RAM residency, context store, etc. via extra flags. |
 | `run-inkling2-mini.bat` | Inkling 2 Mini (direct) | direct | `Inkling-2-Mini` | 110592 ctx, `dflash2` with draft-model folder, vision on (overlay). |
 
+The rest of the upstream `download-model` menu is preset too, with the server's
+`--profile tuned` defaults for `run.bat` keys (the server picks lanes, context, KV and
+speculation per model/card) and model-card flags for direct-only models:
+
+| Runner file | Name | Mode | Highlights |
+| --- | --- | --- | --- |
+| `run-qwen36-27b.bat` | Qwen3.6-27B (direct) | direct | Server defaults. |
+| `run-qwen38-flash-next.bat` | Qwen3.8-Flash-Next IQ2_XS | runbat (`qwen38-flash-next`) | Preview; pins ~33 GiB of host RAM for experts. |
+| `run-qwen38-flash-next-iq3.bat` | Qwen3.8-Flash-Next UD-IQ3_XXS | runbat (`qwen38-flash-next-iq3`) | Preview, better text, about half the speed, no images. |
+| `run-qwen38-27b-qad.bat` | Qwen3.8-27B NVFP4 QAD | runbat (`qwen38-27b-qad`) | NVIDIA QAD weights: more accurate, slower. |
+| `run-qwen4-35b-a3b-v100.bat` | Qwen4-35B-A3B Q8_0 (V100) | direct | Tesla V100 / Linux only; 1,048,576 ctx, vision, n-gram volume. |
+| `run-qwen4-35b-a3b-q4-k-xl.bat` | Qwen4-35B-A3B UD-Q4_K_XL | direct | 32768 ctx, `int8` KV, `mtp` ×2, partial-RAM residency, n-gram volume. |
+| `run-bonsai2-27b.bat` | Ternary Bonsai 2.5 27B (direct) | direct | Server defaults. |
+| `run-glimmer15.bat` | Muse Glimmer 1.5 30B | runbat (`glimmer15`) | Plain (non-uncensored) Glimmer, same artifact as the uncensored presets. |
+| `run-nemochonk.bat` | NemoChonk-Nano-95B-A7B | runbat (`nemochonk`) | Preview, text only, 64 GB RAM, keep on NVMe. |
+
+Selecting a default (preset artifact or preset) **locks** the setting fields — runner
+name, launch mode, context, KV, speculation, vision, extra flags, and file name all
+come from the preset and cannot be edited; only the artifact/preset selectors, the
+save folder, and Test/Validate/Save stay active. Anything not in the Defaults group
+is **custom**: every field is editable. Use the preset selector to switch between
+presets that share one artifact (e.g. Glimmer 72K vs 202K).
+
 Regenerate them headlessly at any time with `--generate-runners` (see below); existing
 files are never overwritten, so edit the generated `.bat`s freely or delete them to
 have the Studio defaults recreated.

@@ -40,6 +40,8 @@ public sealed class MainForm : Form
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
+    private TableLayoutPanel? _studioForm; // Runner Studio form grid, for locking defaults
+    private bool _studioIsDefault;         // a built-in preset is applied: settings locked
     // Full paths parallel to _artifactCombo's display items; null marks a
     // "Defaults" / "Custom" group header row (not selectable).
     private readonly List<string?> _artifactPaths = new();
@@ -249,6 +251,7 @@ public sealed class MainForm : Form
         // its contents' preferred width as a minimum and overflows its outer cell
         // (covering the preview) instead of shrinking its percent columns.
         var form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, Padding = new Padding(6), MinimumSize = new Size(0, 0) };
+        _studioForm = form;
         // Percent columns (not Absolute labels): the form must shrink into its
         // outer cell at the minimum window width instead of overflowing it.
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 26));
@@ -335,7 +338,15 @@ public sealed class MainForm : Form
             {
                 _artifactTxt.Text = d.FileName;
                 var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
-                if (preset != null) ApplyDefinition(preset); else UpdatePreview();
+                if (preset != null) ApplyDefinition(preset);
+                else
+                {
+                    _applyingDef = true;
+                    try { _presetCombo.Text = "(custom / blank)"; } finally { _applyingDef = false; }
+                    _studioIsDefault = false;
+                    SetStudioLocked(false);
+                    UpdatePreview();
+                }
             }
         }), 0, 1, span: 3);
         Cell(Lbl("1. Artifact path:"), 1, 0); Cell(_artifactTxt, 1, 1, span: 3);
@@ -464,7 +475,16 @@ public sealed class MainForm : Form
             var fn = Path.GetFileName(_artifactTxt.Text);
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
             if (preset != null) ApplyDefinition(preset); // prompts to download if the preset artifact is missing
-            else MaybePromptDownloadModel(_artifactTxt.Text);
+            else
+            {
+                // Not a default: this is a custom model — unlock every field and
+                // mark the preset selector as custom (values stay, editable).
+                _applyingDef = true;
+                try { _presetCombo.Text = "(custom / blank)"; } finally { _applyingDef = false; }
+                _studioIsDefault = false;
+                SetStudioLocked(false);
+                MaybePromptDownloadModel(_artifactTxt.Text);
+            }
             UpdatePreview();
         };
         RefreshArtifacts();
@@ -1678,6 +1698,20 @@ public sealed class MainForm : Form
         };
     }
 
+    /// <summary>Lock (default preset applied) or unlock (custom) the setting fields.
+    /// Row 0 (artifact selector) and row 15 (save folder) stay usable; the preset
+    /// combo stays usable so presets sharing one artifact can be switched.</summary>
+    private void SetStudioLocked(bool locked)
+    {
+        if (_studioForm == null) return;
+        foreach (Control c in _studioForm.Controls)
+        {
+            if (c is Label || c == _presetCombo) continue;
+            if (_studioForm.GetRow(c) is 0 or 15) continue;
+            c.Enabled = !locked;
+        }
+    }
+
     private void ApplyDefinition(RunnerDefinition d)
     {
         _applyingDef = true;
@@ -1712,8 +1746,16 @@ public sealed class MainForm : Form
                 ? $"run-{RunnerTemplate.Slug(string.IsNullOrWhiteSpace(d.ServerModelId) ? d.ModelKey : d.ServerModelId)}.bat"
                 : d.SuggestedFileName;
             _presetCombo.Text = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name) ? d.Name : "(custom / blank)";
+            // Keep the artifact selector on the definition's artifact (matters
+            // when a preset is picked and its artifact differs from the current one).
+            var artIdx = _artifactPaths.FindIndex(p => p != null && string.Equals(p, d.ArtifactPath, StringComparison.OrdinalIgnoreCase));
+            if (artIdx >= 0 && _artifactCombo.SelectedIndex != artIdx) _artifactCombo.SelectedIndex = artIdx;
         }
         finally { _applyingDef = false; }
+        // A built-in preset is a fixed default: lock its settings. Anything else
+        // (imported .bat, custom artifact) is editable.
+        _studioIsDefault = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name);
+        SetStudioLocked(_studioIsDefault);
         UpdatePreview();
         MaybePromptDownloadModel(d.ArtifactPath);
     }
@@ -1727,6 +1769,7 @@ public sealed class MainForm : Form
         var name = _presetCombo.Text;
         var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => p.Name == name);
         if (preset != null) ApplyDefinition(preset);
+        else { _studioIsDefault = false; SetStudioLocked(false); UpdatePreview(); } // "(custom / blank)": editable
     }
 
     private void UpdatePreview()
