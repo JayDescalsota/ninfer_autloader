@@ -337,7 +337,8 @@ public sealed class MainForm : Form
             if (d.ShowDialog() == DialogResult.OK)
             {
                 _artifactTxt.Text = d.FileName;
-                var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
+                var preset = Presets.All(ReadSettingsRoot()).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase))
+                          ?? Presets.All(ReadSettingsRoot()).FirstOrDefault(p => string.Equals(Path.GetFileName(d.FileName), Path.GetFileName(p.ArtifactPath), StringComparison.OrdinalIgnoreCase));
                 if (preset != null) ApplyDefinition(preset);
                 else
                 {
@@ -471,9 +472,11 @@ public sealed class MainForm : Form
             _lastArtifactIdx = selIdx;
             _artifactTxt.Text = _artifactPaths[selIdx]!;
             _tip.SetToolTip(_artifactCombo, _artifactTxt.Text);
-            // Auto-apply a matching preset by artifact file name.
+            // Auto-apply a matching preset by artifact file name (defaults first:
+            // e.g. glimmer15-vision.ninfer is the censored default, not the XXX variants).
             var fn = Path.GetFileName(_artifactTxt.Text);
-            var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
+            var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => !p.Custom && string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase))
+                      ?? Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
             if (preset != null) ApplyDefinition(preset); // prompts to download if the preset artifact is missing
             else
             {
@@ -503,7 +506,7 @@ public sealed class MainForm : Form
             // can be selected and downloaded on demand. Custom: everything else
             // in <root>\models (converted models, user-dropped files).
             var defaults = new List<string>();
-            foreach (var p in Presets.All(root))
+            foreach (var p in Presets.All(root).Where(p => !p.Custom))
                 if (!defaults.Any(x => string.Equals(x, p.ArtifactPath, StringComparison.OrdinalIgnoreCase)))
                     defaults.Add(p.ArtifactPath);
             var customs = new List<string>();
@@ -538,6 +541,37 @@ public sealed class MainForm : Form
             if (sel >= 0) _artifactCombo.SelectedIndex = sel;
         }
         catch { }
+    }
+
+    /// <summary>Definition-aware prompt: a jailbreak (LoRA) preset also needs its
+    /// adapter folder, even when the default artifact itself is already present.
+    /// download-model.bat glimmer15-uncensored fetches model + 8 MB LoRA, so it
+    /// doubles as the "adapter only" fetch when the model is kept.</summary>
+    private void MaybePromptDownloadModel(RunnerDefinition d)
+    {
+        if (!_studioReady || _downloadingModel || string.IsNullOrWhiteSpace(d.DownloadName)) return;
+        var artifactMissing = !File.Exists(d.ArtifactPath);
+        var loraMissing = !string.IsNullOrWhiteSpace(d.LoraFolder)
+            && !File.Exists(Path.Combine(d.LoraFolder, "adapter_model.safetensors"));
+        if (!artifactMissing && !loraMissing) return;
+        var key = d.DownloadName + "|" + d.ArtifactPath + "|" + (loraMissing ? "lora" : "");
+        if (string.Equals(_downloadPromptedFor, key, StringComparison.OrdinalIgnoreCase)) return;
+        _downloadPromptedFor = key;
+        var root = ReadSettingsRoot();
+        var script = new[] { Path.Combine(root, "download-model.bat"), Path.Combine(root, "scripts", "download-model.bat") }.FirstOrDefault(File.Exists);
+        if (script == null)
+        {
+            Log($"Missing for '{d.Name}', and no download-model.bat found under {root} (update NInfer to restore it): {d.ArtifactPath}");
+            return;
+        }
+        var what = loraMissing && !artifactMissing
+            ? $"The jailbreak LoRA for '{d.Name}' is not downloaded yet:\n{d.LoraFolder}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nOnly the 8 MB adapter is fetched; the default model is kept."
+            : loraMissing
+            ? $"This model and its jailbreak LoRA are not downloaded yet:\n{Path.GetFileName(d.ArtifactPath)}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nThis fetches the default model (roughly 18-30 GB) plus the 8 MB LoRA adapter and can take a while."
+            : $"This model is not downloaded yet:\n{Path.GetFileName(d.ArtifactPath)}\n\nDownload '{d.DownloadName}' now via download-model.bat?\n\nThis is a large download (roughly 18-30 GB) and can take a while.";
+        if (MessageBox.Show(this, what, "Download model", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+        _ = DownloadModelAsync(root, script, d.DownloadName, d.ArtifactPath);
     }
 
     /// <summary>If a selected preset artifact is missing locally, offer to download it via download-model.bat.</summary>
@@ -1752,12 +1786,12 @@ public sealed class MainForm : Form
             if (artIdx >= 0 && _artifactCombo.SelectedIndex != artIdx) _artifactCombo.SelectedIndex = artIdx;
         }
         finally { _applyingDef = false; }
-        // A built-in preset is a fixed default: lock its settings. Anything else
-        // (imported .bat, custom artifact) is editable.
-        _studioIsDefault = Presets.All(ReadSettingsRoot()).Any(p => p.Name == d.Name);
+        // An upstream (non-Custom) preset is a fixed default: lock its settings.
+        // Custom variants, imported .bats and loose artifacts are editable.
+        _studioIsDefault = Presets.All(ReadSettingsRoot()).Any(p => !p.Custom && p.Name == d.Name);
         SetStudioLocked(_studioIsDefault);
         UpdatePreview();
-        MaybePromptDownloadModel(d.ArtifactPath);
+        MaybePromptDownloadModel(d);
     }
 
     // _rootTxt is created in BuildSettings, after BuildStudio may already apply a preset.
