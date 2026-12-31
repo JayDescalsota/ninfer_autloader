@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
@@ -39,11 +40,41 @@ public sealed class MainForm : Form
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
-    private readonly List<string> _artifactPaths = new(); // full paths parallel to _artifactCombo's file-name display items
+    // Full paths parallel to _artifactCombo's display items; null marks a
+    // "Defaults" / "Custom" group header row (not selectable).
+    private readonly List<string?> _artifactPaths = new();
+    private int _lastArtifactIdx = -1; // last real (non-header) artifact selection
     private bool _studioReady; // suppress download prompts while the Studio UI is being built
     private bool _downloadingModel;
     private bool _testingRunner;
     private string _downloadPromptedFor = ""; // artifact path already prompted for (avoid repeats)
+
+    private TabControl _tabs = null!;
+    private TabPage _studioPage = null!;
+
+    // Model Converter tab controls
+    private TextBox _convRepoTxt = null!, _convSourceTxt = null!, _convOutNameTxt = null!;
+    private ComboBox _convRecipeCombo = null!, _convDeviceCombo = null!;
+    private CheckBox _convVisionChk = null!, _convMtpChk = null!, _convDflashChk = null!, _convDflash2Chk = null!, _convProposalChk = null!;
+    private Label _convStatusLbl = null!, _convHintLbl = null!;
+    private TextBox _convResultTxt = null!;
+    private bool _convBusy;
+    private string _convPython = "";      // e.g. "python" or "py"
+    private string _convPythonArgs = "";  // e.g. "-3.11" for the py launcher
+
+    private static readonly string[] ConverterRecipes =
+        { "qwen3_6_27b", "qwen3_6_27b_nvfp4", "qwen3_8_27b", "qwen3_8_27b_nvfp4", "qwen3_8_27b_nvfp4_qad",
+          "qwen3_6_35b_a3b", "qwen4_exp_gguf", "dsv4_gguf", "inkling2_gguf", "glimmer_1_5_int4",
+          "nemochonk", "nanbeige", "nanbeige_bf16", "minicpm5_15b_a2_5b" };
+
+    // Verified example Hugging Face repos for the safetensors recipes (docs/weight-conversion.md).
+    private static readonly Dictionary<string, string> RecipeHfHints = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["qwen3_6_27b"] = "Qwen/Qwen3.6-27B",
+        ["qwen3_8_27b"] = "Qwen/Qwen3.8-27B",
+        ["qwen3_6_35b_a3b"] = "Qwen/Qwen3.6-35B-A3B-base",
+        ["qwen3_8_27b_nvfp4_qad"] = "nvidia/Qwen3.8-27B-NVFP4-QAD",
+    };
 
     // Connectors tab controls
     private ComboBox _connCombo = null!;
@@ -122,13 +153,17 @@ public sealed class MainForm : Form
         StartPosition = FormStartPosition.CenterScreen;
 
         var tabs = new TabControl { Dock = DockStyle.Fill };
+        _tabs = tabs;
         var control = new TabPage("Control");
         var studio = new TabPage("Runner Studio");
+        _studioPage = studio;
+        var converter = new TabPage("Model Converter");
         var connectors = new TabPage("Connectors");
         var ninferWeb = new TabPage("NInfer Web");
         var settings = new TabPage("Settings");
         tabs.TabPages.Add(control);
         tabs.TabPages.Add(studio);
+        tabs.TabPages.Add(converter);
         tabs.TabPages.Add(connectors);
         tabs.TabPages.Add(ninferWeb);
         tabs.TabPages.Add(settings);
@@ -194,6 +229,7 @@ public sealed class MainForm : Form
         controlLayout.Controls.Add(logPanel, 0, 3);
 
         BuildStudio(studio);
+        BuildConverter(converter);
         BuildConnectors(connectors);
         BuildNinferWebTab(ninferWeb);
         BuildSettings(settings);
@@ -226,6 +262,21 @@ public sealed class MainForm : Form
         _presetCombo.SelectedIndexChanged += (_, _) => ApplyPreset();
         _artifactCombo = Cbo(Array.Empty<string>());
         _artifactCombo.DropDownWidth = 560; // file names can be long; keep the popup fully readable
+        // Owner-drawn so the Defaults / Custom group headers render gray/italic
+        // and are visually distinct from selectable file names.
+        _artifactCombo.DrawMode = DrawMode.OwnerDrawFixed;
+        _artifactCombo.ItemHeight = 16;
+        _artifactCombo.DrawItem += (_, e) =>
+        {
+            if (e.Index < 0 || e.Index >= _artifactCombo.Items.Count) return;
+            var isHeader = e.Index < _artifactPaths.Count && _artifactPaths[e.Index] == null;
+            var selected = (e.State & DrawItemState.Selected) != 0;
+            using (var bg = new SolidBrush(selected ? SystemColors.Highlight : SystemColors.Window))
+                e.Graphics.FillRectangle(bg, e.Bounds);
+            var font = isHeader ? new Font(e.Font ?? SystemFonts.DefaultFont, FontStyle.Bold | FontStyle.Italic) : e.Font ?? SystemFonts.DefaultFont;
+            var brush = new SolidBrush(isHeader ? SystemColors.GrayText : selected ? SystemColors.HighlightText : SystemColors.ControlText);
+            e.Graphics.DrawString(_artifactCombo.GetItemText(_artifactCombo.Items[e.Index]), font, brush, e.Bounds.X + 4, e.Bounds.Y + 2);
+        };
         _artifactTxt = new TextBox { Width = 120 };
         _modeCombo = Cbo(new[] { "runbat", "direct" });
         _modelKeyCombo = Cbo(RunBatKeys, editable: true, def: "qwen38-27b");
@@ -271,7 +322,7 @@ public sealed class MainForm : Form
             Cell(Lbl(label1), row, 0); Cell(c1, row, 1);
             Cell(Lbl(label2), row, 2); Cell(c2, row, 3);
         }
-        // Guided flow: 1) pick a model artifact (repo defaults listed first),
+        // Guided flow: 1) pick a model artifact (grouped into Defaults and Custom),
         // 2) start from a preset (auto-applied when a preset artifact is picked),
         // 3) tweak settings, then Test / Validate / Save below.
         // Artifact consumes the whole control row (label + dropdown + Browse);
@@ -400,7 +451,14 @@ public sealed class MainForm : Form
         {
             if (_applyingDef) return;
             var selIdx = _artifactCombo.SelectedIndex;
-            _artifactTxt.Text = selIdx >= 0 && selIdx < _artifactPaths.Count ? _artifactPaths[selIdx] : _artifactCombo.Text;
+            if (selIdx < 0 || selIdx >= _artifactPaths.Count || _artifactPaths[selIdx] == null)
+            {
+                // Group header row: snap back to the last real artifact.
+                _artifactCombo.SelectedIndex = _lastArtifactIdx >= 0 && _lastArtifactIdx < _artifactCombo.Items.Count ? _lastArtifactIdx : -1;
+                return;
+            }
+            _lastArtifactIdx = selIdx;
+            _artifactTxt.Text = _artifactPaths[selIdx]!;
             _tip.SetToolTip(_artifactCombo, _artifactTxt.Text);
             // Auto-apply a matching preset by artifact file name.
             var fn = Path.GetFileName(_artifactTxt.Text);
@@ -414,32 +472,49 @@ public sealed class MainForm : Form
         _studioReady = true;
     }
 
-    private void RefreshArtifacts()
+    private void RefreshArtifacts(string? selectPath = null)
     {
         try
         {
             var root = _store.Settings.NinferRoot;
             var dir = Path.Combine(root, "models");
-            // Repo defaults first: preset artifacts are always listed, even before
-            // they are downloaded, so they can be selected (and downloaded on demand).
-            var items = new List<string>();
+            // Defaults: the preset artifacts shipped with NInfer (with preset
+            // settings), always listed even before they are downloaded, so they
+            // can be selected and downloaded on demand. Custom: everything else
+            // in <root>\models (converted models, user-dropped files).
+            var defaults = new List<string>();
             foreach (var p in Presets.All(root))
-                if (!items.Any(x => string.Equals(x, p.ArtifactPath, StringComparison.OrdinalIgnoreCase)))
-                    items.Add(p.ArtifactPath);
+                if (!defaults.Any(x => string.Equals(x, p.ArtifactPath, StringComparison.OrdinalIgnoreCase)))
+                    defaults.Add(p.ArtifactPath);
+            var customs = new List<string>();
             if (Directory.Exists(dir))
                 foreach (var f in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                    if (!items.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
-                        items.Add(f);
+                    if (!defaults.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
+                        customs.Add(f);
             // Preserve the current selection by full path; display file names only
             // (full paths overflow the narrow cell, and are shown in Artifact path:).
             var prevIdx = _artifactCombo.SelectedIndex;
-            var prevPath = prevIdx >= 0 && prevIdx < _artifactPaths.Count ? _artifactPaths[prevIdx] : _artifactTxt.Text;
+            var prevPath = selectPath
+                ?? (prevIdx >= 0 && prevIdx < _artifactPaths.Count ? _artifactPaths[prevIdx] : _artifactTxt.Text);
             _artifactPaths.Clear();
-            _artifactPaths.AddRange(items);
+            var display = new List<string>();
+            void AddGroup(string header, List<string> group)
+            {
+                if (group.Count == 0) return;
+                display.Add(header);
+                _artifactPaths.Add(null);
+                foreach (var p in group) { display.Add(Path.GetFileName(p) ?? ""); _artifactPaths.Add(p); }
+            }
+            AddGroup("── Defaults (built-in, preset settings) ──", defaults);
+            AddGroup("── Custom (converted / local) ──", customs);
             _artifactCombo.Items.Clear();
-            _artifactCombo.Items.AddRange(items.Select(Path.GetFileName).Select(x => x ?? "").ToArray());
-            var sel = items.FindIndex(x => string.Equals(x, prevPath, StringComparison.OrdinalIgnoreCase));
-            if (sel < 0 && items.Count > 0) sel = 0;
+            _artifactCombo.Items.AddRange(display.ToArray());
+            var sel = -1;
+            if (prevPath != null)
+                for (int i = 0; i < _artifactPaths.Count; i++)
+                    if (_artifactPaths[i] != null && string.Equals(_artifactPaths[i], prevPath, StringComparison.OrdinalIgnoreCase)) { sel = i; break; }
+            if (sel < 0)
+                for (int i = 0; i < _artifactPaths.Count; i++) if (_artifactPaths[i] != null) { sel = i; break; }
             if (sel >= 0) _artifactCombo.SelectedIndex = sel;
         }
         catch { }
@@ -544,6 +619,357 @@ public sealed class MainForm : Form
     private string DashboardUrl() => $"http://127.0.0.1:{_store.Settings.InternalPort}/dashboard";
 
     private bool _rebuildingConn;
+
+    private void BuildConverter(TabPage page)
+    {
+        page.AutoScroll = true;
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(6) };
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        page.Controls.Add(layout);
+
+        // 2-column form: label | control, section headers span both columns.
+        var form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, MinimumSize = new Size(0, 0) };
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 190));
+        form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        void Header(string text, int row)
+        {
+            var l = new Label { Text = text, Font = new Font(Font, FontStyle.Bold), AutoSize = true, Margin = new Padding(3) };
+            form.Controls.Add(l, 0, row); form.SetColumnSpan(l, 2);
+        }
+        void Row(string label, Control c, int row)
+        {
+            form.Controls.Add(Lbl(label), 0, row);
+            c.Dock = DockStyle.Fill; c.Margin = new Padding(3);
+            form.Controls.Add(c, 1, row);
+        }
+        void Span(Control c, int row)
+        {
+            c.Dock = DockStyle.Fill; c.Margin = new Padding(3);
+            form.Controls.Add(c, 0, row); form.SetColumnSpan(c, 2);
+        }
+
+        _convRepoTxt = new TextBox { Width = 120 };
+        _tip.SetToolTip(_convRepoTxt, "e.g. Qwen/Qwen3.6-27B — the Hugging Face repo to download (safetensors checkpoints, or a GGUF repo for *_gguf recipes)");
+        Header("1. Source — download from Hugging Face, or use a local checkout", 0);
+        Row("Hugging Face repo:", _convRepoTxt, 1);
+        var dlRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        dlRow.Controls.Add(Btn("Download from Hugging Face", async (_, _) => await DownloadHfAsync(), 230));
+        dlRow.Controls.Add(new Label { Text = "Downloads the whole repo into <NInfer root>\\converted\\<slug> (resumable).", AutoSize = true, Margin = new Padding(6, 8, 0, 0) });
+        Span(dlRow, 2);
+        _convSourceTxt = new TextBox { Width = 120 };
+        _tip.SetToolTip(_convSourceTxt, "Local checkpoint folder (config.json + *.safetensors), or a .gguf file for *_gguf recipes");
+        var srcBrowse = new Panel { Dock = DockStyle.Fill, Height = 26, MinimumSize = new Size(0, 0) };
+        var srcBtn = Btn("Browse…", (_, _) =>
+        {
+            var isGguf = _convRecipeCombo.Text.Trim().EndsWith("_gguf", StringComparison.OrdinalIgnoreCase);
+            if (isGguf)
+            {
+                using var d = new OpenFileDialog { Filter = "GGUF models (*.gguf)|*.gguf" };
+                if (d.ShowDialog() == DialogResult.OK) _convSourceTxt.Text = d.FileName;
+            }
+            else
+            {
+                using var d = new FolderBrowserDialog();
+                if (d.ShowDialog() == DialogResult.OK) _convSourceTxt.Text = d.SelectedPath;
+            }
+        }, 80);
+        srcBtn.Dock = DockStyle.Right;
+        _convSourceTxt.Dock = DockStyle.Fill; _convSourceTxt.MinimumSize = new Size(0, 0);
+        srcBrowse.Controls.Add(_convSourceTxt); srcBrowse.Controls.Add(srcBtn);
+        Row("Source folder / GGUF:", srcBrowse, 3);
+
+        Header("2. Conversion — python -m tools.convert", 4);
+        _convRecipeCombo = Cbo(ConverterRecipes, editable: true, def: "qwen3_6_27b");
+        _convRecipeCombo.SelectedIndexChanged += (_, _) => UpdateConvHint();
+        _convRecipeCombo.TextChanged += (_, _) => UpdateConvHint();
+        _tip.SetToolTip(_convRecipeCombo, "Official recipe name, or a path to a custom recipe .py[:function]");
+        Row("Recipe:", _convRecipeCombo, 5);
+        var compRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        compRow.Controls.Add(new CheckBox { Text = "text (always)", AutoSize = true, Checked = true, Enabled = false, Margin = new Padding(3) });
+        _convVisionChk = new CheckBox { Text = "vision", AutoSize = true, Margin = new Padding(3) };
+        _convMtpChk = new CheckBox { Text = "mtp", AutoSize = true, Margin = new Padding(3) };
+        _convDflashChk = new CheckBox { Text = "dflash", AutoSize = true, Margin = new Padding(3) };
+        _convDflash2Chk = new CheckBox { Text = "dflash2", AutoSize = true, Margin = new Padding(3) };
+        _convProposalChk = new CheckBox { Text = "proposal head", AutoSize = true, Margin = new Padding(3) };
+        compRow.Controls.AddRange(new Control[] { _convVisionChk, _convMtpChk, _convDflashChk, _convDflash2Chk, _convProposalChk });
+        Row("Components (safetensors only):", compRow, 6);
+        _convDeviceCombo = Cbo(new[] { "cuda", "cpu" });
+        Row("Device:", _convDeviceCombo, 7);
+        _convOutNameTxt = new TextBox { Width = 120 };
+        _tip.SetToolTip(_convOutNameTxt, "Output file name without extension; written to <NInfer root>\\models\\<name>.ninfer");
+        Row("Output name (.ninfer):", _convOutNameTxt, 8);
+        _convHintLbl = new Label { Text = "", AutoSize = true, Margin = new Padding(3) };
+        Span(_convHintLbl, 9);
+        _convStatusLbl = new Label { Text = "Prerequisites not checked yet.", AutoSize = true, Margin = new Padding(3) };
+        Span(_convStatusLbl, 10);
+        form.RowCount = 11;
+        layout.Controls.Add(form, 0, 0);
+
+        var btns = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        btns.Controls.Add(Btn("Check prerequisites", async (_, _) => await CheckPrereqsAsync(), 150));
+        btns.Controls.Add(Btn("Setup converter (tools + pip)", async (_, _) => await SetupConverterAsync(), 220));
+        btns.Controls.Add(Btn("Convert to .ninfer", async (_, _) => await ConvertAsync(), 150));
+        btns.Controls.Add(Btn("Open in Runner Studio", (_, _) => OpenInRunnerStudio(), 180));
+        layout.Controls.Add(btns, 0, 1);
+
+        var resultPanel = new GroupBox { Text = "Converter output", Dock = DockStyle.Fill };
+        _convResultTxt = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Font = new Font("Consolas", 9) };
+        resultPanel.Controls.Add(_convResultTxt);
+        layout.Controls.Add(resultPanel, 0, 2);
+
+        UpdateConvHint();
+        _ = CheckPrereqsAsync();
+    }
+
+    private void UpdateConvHint()
+    {
+        if (_convHintLbl == null) return;
+        var recipe = _convRecipeCombo?.Text.Trim() ?? "";
+        if (recipe.Length == 0) { _convHintLbl.Text = ""; return; }
+        if (recipe.EndsWith("_gguf", StringComparison.OrdinalIgnoreCase))
+            _convHintLbl.Text = "GGUF recipe: the source must be a .gguf file (Browse picks one, or download the repo and pick the GGUF from <converted>). Components and proposal do not apply.";
+        else if (RecipeHfHints.TryGetValue(recipe, out var repo))
+            _convHintLbl.Text = $"Suggested Hugging Face repo: {repo} — paste it above, then Download from Hugging Face.";
+        else
+            _convHintLbl.Text = "Pick a Hugging Face repo for this recipe (any safetensors checkpoint the adapter supports), or use a local checkout.";
+    }
+
+    private string ConvToolsDir() => Path.Combine(ReadSettingsRoot(), "ninfer-tools");
+    private string ConvToolsMain() => Path.Combine(ConvToolsDir(), "tools", "convert", "__main__.py");
+
+    private void AppendConvResult(string line)
+    {
+        if (!IsHandleCreated) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                _convResultTxt.AppendText(line + "\r\n");
+                if (_convResultTxt.TextLength > 200_000) _convResultTxt.Text = _convResultTxt.Text[^100_000..];
+                _convResultTxt.SelectionStart = _convResultTxt.TextLength;
+                _convResultTxt.ScrollToCaret();
+            });
+        }
+        catch { }
+    }
+
+    private async Task<bool> FindPythonAsync()
+    {
+        foreach (var (exe, args) in new[] { ("python", ""), ("py", "-3.11"), ("py", "-3") })
+        {
+            var ok = await Task.Run(() => RunCapture(exe, args + " -c \"import sys; print(sys.version)\"", out _));
+            if (ok) { _convPython = exe; _convPythonArgs = args; return true; }
+        }
+        _convPython = ""; _convPythonArgs = "";
+        return false;
+    }
+
+    private async Task<int> RunPythonAsync(string[] args, Action<string> onLine, string? workingDir = null)
+    {
+        if (_convPython.Length == 0 && !await FindPythonAsync())
+        {
+            onLine("No Python found. Install Python 3.11 (or any 3.11+) and make sure 'python' is on PATH.");
+            return -1;
+        }
+        return await Task.Run(() =>
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = _convPython,
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = true, RedirectStandardError = true,
+            };
+            if (_convPythonArgs.Length > 0) foreach (var a in _convPythonArgs.Split(' ', StringSplitOptions.RemoveEmptyEntries)) psi.ArgumentList.Add(a);
+            foreach (var a in args) psi.ArgumentList.Add(a);
+            if (workingDir != null) psi.WorkingDirectory = workingDir;
+            using var p = Process.Start(psi)!;
+            p.OutputDataReceived += (_, e) => { if (e.Data != null) onLine(e.Data); };
+            p.ErrorDataReceived += (_, e) => { if (e.Data != null) onLine(e.Data); };
+            p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            p.WaitForExit();
+            return p.ExitCode;
+        });
+    }
+
+    private async Task CheckPrereqsAsync()
+    {
+        if (!await FindPythonAsync())
+        {
+            BeginInvoke(() => { if (_convStatusLbl != null) _convStatusLbl.Text = "Python: NOT FOUND — install Python 3.11+ and add it to PATH."; });
+            return;
+        }
+        var exit = await RunPythonAsync(new[] { "-c", "import torch, numpy, huggingface_hub, safetensors; print('deps ok: torch', torch.__version__, '| numpy', numpy.__version__, '| cuda', torch.cuda.is_available())" }, AppendConvResult);
+        var toolsOk = File.Exists(ConvToolsMain());
+        BeginInvoke(() =>
+        {
+            if (_convStatusLbl != null)
+                _convStatusLbl.Text =
+                    $"Python: {_convPython} {_convPythonArgs} | deps (torch/numpy/hf_hub/safetensors): {(exit == 0 ? "ok" : "MISSING — run Setup converter")} | converter tools: {(toolsOk ? "ready" : "missing — run Setup converter")}";
+        });
+    }
+
+    private async Task SetupConverterAsync()
+    {
+        if (_convBusy) return;
+        _convBusy = true;
+        try
+        {
+            if (!File.Exists(ConvToolsMain()))
+            {
+                AppendConvResult("Fetching converter tools from GitHub (ashalliants/ninfer-3090, tools/ only)...");
+                try
+                {
+                    using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+                    http.DefaultRequestHeaders.UserAgent.ParseAdd("NInferAutorun");
+                    var zipPath = Path.Combine(Path.GetTempPath(), "ninfer-autorun", "ninfer-tools.zip");
+                    Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
+                    await File.WriteAllBytesAsync(zipPath, await http.GetByteArrayAsync("https://github.com/ashalliants/ninfer-3090/archive/refs/heads/master.zip"));
+                    var dest = ConvToolsDir();
+                    if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+                    Directory.CreateDirectory(dest);
+                    using (var archive = ZipFile.OpenRead(zipPath))
+                    {
+                        foreach (var entry in archive.Entries)
+                        {
+                            if (!entry.FullName.StartsWith("ninfer-3090-master/tools/", StringComparison.Ordinal)) continue;
+                            var rel = entry.FullName["ninfer-3090-master/".Length..];
+                            var target = Path.Combine(dest, rel.Replace('/', Path.DirectorySeparatorChar));
+                            if (entry.FullName.EndsWith("/")) { Directory.CreateDirectory(target); continue; }
+                            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                            entry.ExtractToFile(target, overwrite: true);
+                        }
+                    }
+                    try { File.Delete(zipPath); } catch { }
+                    AppendConvResult($"Converter tools extracted to {dest}.");
+                }
+                catch (Exception ex)
+                {
+                    AppendConvResult($"Failed to fetch converter tools: {ex.Message}");
+                    Log($"Converter tools fetch failed: {ex.Message}");
+                    return;
+                }
+            }
+            else AppendConvResult("Converter tools already present; skipping download.");
+
+            AppendConvResult("Installing Python packages: torch numpy huggingface_hub safetensors (first run downloads several hundred MB)...");
+            var exit = await RunPythonAsync(new[] { "-m", "pip", "install", "--upgrade", "torch", "numpy", "huggingface_hub", "safetensors" }, AppendConvResult);
+            AppendConvResult(exit == 0 ? "Package install finished." : $"pip install exited with code {exit}.");
+        }
+        finally
+        {
+            _convBusy = false;
+            await CheckPrereqsAsync();
+        }
+    }
+
+    private async Task DownloadHfAsync()
+    {
+        if (_convBusy) return;
+        var repo = _convRepoTxt.Text.Trim();
+        if (repo.Length == 0) { MessageBox.Show("Enter a Hugging Face repo id first, e.g. Qwen/Qwen3.6-27B.", "Model Converter"); return; }
+        var dest = Path.Combine(ReadSettingsRoot(), "converted", RunnerTemplate.Slug(repo.Replace('/', '-')));
+        if (_convOutNameTxt.Text.Trim().Length == 0)
+            _convOutNameTxt.Text = RunnerTemplate.Slug(repo.Split('/').Last());
+        _convBusy = true;
+        try
+        {
+            var script = Path.Combine(Path.GetTempPath(), "ninfer-autorun", "download_hf.py");
+            Directory.CreateDirectory(Path.GetDirectoryName(script)!);
+            File.WriteAllText(script, """
+                import sys
+                from huggingface_hub import snapshot_download
+                repo_id, dest = sys.argv[1], sys.argv[2]
+                print(f"Downloading {repo_id} -> {dest}", flush=True)
+                path = snapshot_download(repo_id=repo_id, local_dir=dest)
+                print(f"Downloaded: {path}", flush=True)
+                """);
+            AppendConvResult($"Downloading '{repo}' into {dest} ...");
+            var exit = await RunPythonAsync(new[] { script, repo, dest }, AppendConvResult);
+            if (exit == 0 && Directory.Exists(dest))
+            {
+                BeginInvoke(() => _convSourceTxt.Text = dest);
+                AppendConvResult($"Source ready: {dest}");
+                Log($"Hugging Face download finished: {repo} -> {dest}");
+                if (_convRecipeCombo.Text.Trim().EndsWith("_gguf", StringComparison.OrdinalIgnoreCase))
+                {
+                    var gguf = Directory.EnumerateFiles(dest, "*.gguf", SearchOption.TopDirectoryOnly).OrderBy(x => x).FirstOrDefault()
+                               ?? Directory.EnumerateFiles(dest, "*.gguf", SearchOption.AllDirectories).OrderBy(x => x).FirstOrDefault();
+                    if (gguf != null) BeginInvoke(() => _convSourceTxt.Text = gguf);
+                }
+            }
+            else AppendConvResult("Download did not finish cleanly; check the output above.");
+        }
+        finally { _convBusy = false; }
+    }
+
+    private async Task ConvertAsync()
+    {
+        if (_convBusy) return;
+        var source = _convSourceTxt.Text.Trim();
+        var recipe = _convRecipeCombo.Text.Trim();
+        var outName = RunnerTemplate.Slug(_convOutNameTxt.Text.Trim());
+        if (outName == "runner") outName = "";
+        if (string.IsNullOrWhiteSpace(source)) { MessageBox.Show("Pick a source first: download from Hugging Face or browse to a local checkpoint / GGUF.", "Model Converter"); return; }
+        if (recipe.Length == 0) { MessageBox.Show("Choose a recipe.", "Model Converter"); return; }
+        if (!File.Exists(ConvToolsMain())) { MessageBox.Show("Converter tools are missing. Run 'Setup converter' first.", "Model Converter"); return; }
+        if (!Directory.Exists(source) && !File.Exists(source)) { MessageBox.Show($"Source not found:\n{source}", "Model Converter"); return; }
+        if (string.IsNullOrWhiteSpace(outName))
+            outName = RunnerTemplate.Slug(Path.GetFileName(source.TrimEnd(Path.DirectorySeparatorChar)));
+        var outPath = Path.Combine(ReadSettingsRoot(), "models", outName + ".ninfer");
+        if (File.Exists(outPath) && MessageBox.Show($"'{outName}.ninfer' already exists in the models folder. Overwrite it?", "Model Converter", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        var isGguf = recipe.EndsWith("_gguf", StringComparison.OrdinalIgnoreCase);
+        var args = new List<string>
+        {
+            "-m", "tools.convert",
+            "--model", source,
+            "--recipe", recipe,
+            "--out", outPath,
+            "--device", _convDeviceCombo.Text.Trim().Length == 0 ? "cuda" : _convDeviceCombo.Text.Trim(),
+            "--name", outName,
+        };
+        if (!isGguf)
+        {
+            var components = new List<string> { "text" };
+            if (_convVisionChk.Checked) components.Add("vision");
+            if (_convMtpChk.Checked) components.Add("mtp");
+            if (_convDflashChk.Checked) components.Add("dflash");
+            if (_convDflash2Chk.Checked) components.Add("dflash2");
+            args.Add("--components"); args.Add(string.Join(",", components));
+            if (_convProposalChk.Checked) args.Add("--proposal");
+        }
+
+        _convBusy = true;
+        try
+        {
+            AppendConvResult($"Converting {source} with recipe '{recipe}' -> {outPath} ...");
+            Log($"Converting {source} (recipe {recipe}) -> {outPath}");
+            var exit = await RunPythonAsync(args.ToArray(), AppendConvResult, workingDir: ConvToolsDir());
+            if (exit == 0 && File.Exists(outPath))
+            {
+                AppendConvResult($"Success: {outPath}");
+                Log($"Converted model ready: {outPath} (now listed under Custom in Runner Studio)");
+                _convLastOut = outPath;
+                RefreshArtifacts(outPath);
+            }
+            else AppendConvResult(exit == 0 ? $"Converter exited 0 but {outPath} was not created." : $"Conversion failed (exit code {exit}). See output above.");
+        }
+        finally { _convBusy = false; }
+    }
+
+    private string _convLastOut = "";
+
+    private void OpenInRunnerStudio()
+    {
+        _tabs.SelectedTab = _studioPage;
+        if (!string.IsNullOrWhiteSpace(_convLastOut) && File.Exists(_convLastOut))
+            RefreshArtifacts(_convLastOut);
+        else
+            RefreshArtifacts();
+    }
 
     private void BuildConnectors(TabPage page)
     {

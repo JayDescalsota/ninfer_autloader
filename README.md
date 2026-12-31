@@ -26,6 +26,7 @@ without you babysitting batch files.
 - [Configuration](#configuration)
 - [Model table](#model-table)
 - [Runner Studio](#runner-studio)
+- [Model Converter](#model-converter)
 - [Built-in presets](#built-in-presets)
 - [HTTP API](#http-api)
 - [Command-line flags](#command-line-flags)
@@ -274,13 +275,14 @@ Both modes:
 Preset, runner name, model artifact (`.ninfer` under `<root>\models`, auto-applies a
 matching preset), artifact path, launch mode, profile (`tuned`/`int8`/`c8`/`none` —
 
-The artifact dropdown always lists the built-in preset models (the repo defaults)
-first — even if their `.ninfer` files have not been downloaded yet — followed by any
-other `.ninfer` files found in `<root>\models`. Selecting a preset whose artifact is
-missing prompts to download it via the NInfer install's `download-model.bat <name>`
-(large: roughly 18-30 GB); progress and output appear in the Studio's
-Validation/output pane and the app log. If `download-model.bat` is missing, update
-NInfer from Settings to restore it.
+The artifact dropdown is grouped into **Defaults** and **Custom**. Defaults are the
+built-in preset models (the repo defaults, with preset settings) — always listed,
+even if their `.ninfer` files have not been downloaded yet. Custom is any other
+`.ninfer` file in `<root>\models` (converted models, user-dropped files).
+Selecting a preset whose artifact is missing prompts to download it via the NInfer
+install's `download-model.bat <name>` (large: roughly 18-30 GB); progress and output
+appear in the Studio's Validation/output pane and the app log. If
+`download-model.bat` is missing, update NInfer from Settings to restore it.
 in direct mode this becomes `--profile`), `run.bat` model key, server model-id
 (`--model-id` / `NINFER_MODEL_ID`), host, standalone port, context tokens, fit
 floor (`0` = off), direct-mode KV capacity (`0` = same as context), KV dtype
@@ -290,7 +292,7 @@ VRAM headroom (`-1` = unset), vision (`auto`/`on`/`off`), vision residency
 (`overlay`/`resident`), draft-model folder, extra serve flags (direct mode, appended
 verbatim), and extra `KEY=VALUE` env lines (runbat mode).
 
-The Studio is a guided 3-step flow: **1)** pick a model artifact (repo defaults first,
+The Studio is a guided 3-step flow: **1)** pick a model artifact (Defaults group first,
 with on-demand download), **2)** start from a preset (auto-applied for a preset artifact,
 or chosen from the preset list), **3)** tweak the settings, then Test/Validate/Save.
 
@@ -305,6 +307,31 @@ resolved settings output — handy for catching flag errors before saving.
 **Save runner** writes the `.bat`, optionally creates a desktop shortcut (same icon
 as the app), and optionally adds/updates the model-table row
 (`wire id = server model-id if set, else the preset/run.bat key mapping`).
+
+## Model Converter
+
+The **Model Converter** tab downloads a model from Hugging Face and converts it to a
+`.ninfer` artifact with NInfer's Python converter (`python -m tools.convert`), writing
+it to `<root>\models\<name>.ninfer`. Converted models appear immediately in Runner
+Studio's **Custom** artifact group (selecting one just sets the artifact path — no
+preset is auto-applied).
+
+1. **Source** — paste a Hugging Face repo id (e.g. `Qwen/Qwen3.6-27B`) and click
+   **Download from Hugging Face** (downloads into `<root>\converted\<slug>` via
+   `huggingface_hub`), or browse to a local checkpoint folder
+   (`config.json` + `*.safetensors`) / `.gguf` file. Suggested repos are shown per
+   recipe.
+2. **Conversion** — pick one of the official recipes (`qwen3_6_27b`, `qwen3_8_27b`,
+   `qwen3_6_35b_a3b`, the NVFP4 variants, `qwen4_exp_gguf`, `dsv4_gguf`,
+   `inkling2_gguf`, `glimmer_1_5_int4`, `nemochonk`, `nanbeige`, `minicpm5_15b_a2_5b`,
+   …) or a custom recipe `.py[:function]`, choose components (`vision`, `mtp`,
+   `dflash`, `dflash2`, proposal head — safetensors recipes only), device
+   (`cuda`/`cpu`) and the output name, then **Convert to .ninfer**.
+3. **Setup** — the Windows release ships only the executables, so the first run needs
+   **Setup converter**, which fetches the converter `tools/` from GitHub into
+   `<root>\ninfer-tools` and installs the Python packages (`torch`, `numpy`,
+   `huggingface_hub`, `safetensors`) with pip. Python 3.11+ must be on `PATH`
+   (`python` or the `py` launcher). **Check prerequisites** reports the state.
 
 ## Built-in presets
 
