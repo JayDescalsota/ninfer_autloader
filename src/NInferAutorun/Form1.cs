@@ -39,6 +39,7 @@ public sealed class MainForm : Form
     private CheckBox _shortcutChk = null!, _addToModelsChk = null!;
     private TextBox _previewTxt = null!, _studioResultTxt = null!;
     private bool _applyingDef;
+    private readonly List<string> _artifactPaths = new(); // full paths parallel to _artifactCombo's file-name display items
     private bool _studioReady; // suppress download prompts while the Studio UI is being built
     private bool _downloadingModel;
     private string _downloadPromptedFor = ""; // artifact path already prompted for (avoid repeats)
@@ -223,6 +224,7 @@ public sealed class MainForm : Form
         _presetCombo = Cbo(new[] { "(custom / blank)" }.Concat(Presets.All(_store.Settings.NinferRoot).Select(p => p.Name)));
         _presetCombo.SelectedIndexChanged += (_, _) => ApplyPreset();
         _artifactCombo = Cbo(Array.Empty<string>());
+        _artifactCombo.DropDownWidth = 560; // file names can be long; keep the popup fully readable
         _artifactTxt = new TextBox { Width = 120 };
         _modeCombo = Cbo(new[] { "runbat", "direct" });
         _modelKeyCombo = Cbo(RunBatKeys, editable: true, def: "qwen38-27b");
@@ -385,7 +387,9 @@ public sealed class MainForm : Form
         _artifactCombo.SelectedIndexChanged += (_, _) =>
         {
             if (_applyingDef) return;
-            _artifactTxt.Text = _artifactCombo.SelectedItem?.ToString() ?? "";
+            var selIdx = _artifactCombo.SelectedIndex;
+            _artifactTxt.Text = selIdx >= 0 && selIdx < _artifactPaths.Count ? _artifactPaths[selIdx] : _artifactCombo.Text;
+            _tip.SetToolTip(_artifactCombo, _artifactTxt.Text);
             // Auto-apply a matching preset by artifact file name.
             var fn = Path.GetFileName(_artifactTxt.Text);
             var preset = Presets.All(_store.Settings.NinferRoot).FirstOrDefault(p => string.Equals(Path.GetFileName(p.ArtifactPath), fn, StringComparison.OrdinalIgnoreCase));
@@ -414,10 +418,17 @@ public sealed class MainForm : Form
                 foreach (var f in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
                     if (!items.Any(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase)))
                         items.Add(f);
-            var cur = _artifactCombo.Text;
+            // Preserve the current selection by full path; display file names only
+            // (full paths overflow the narrow cell, and are shown in Artifact path:).
+            var prevIdx = _artifactCombo.SelectedIndex;
+            var prevPath = prevIdx >= 0 && prevIdx < _artifactPaths.Count ? _artifactPaths[prevIdx] : _artifactTxt.Text;
+            _artifactPaths.Clear();
+            _artifactPaths.AddRange(items);
             _artifactCombo.Items.Clear();
-            _artifactCombo.Items.AddRange(items.ToArray());
-            if (items.Count > 0) _artifactCombo.Text = items.Contains(cur) ? cur : items[0];
+            _artifactCombo.Items.AddRange(items.Select(Path.GetFileName).Select(x => x ?? "").ToArray());
+            var sel = items.FindIndex(x => string.Equals(x, prevPath, StringComparison.OrdinalIgnoreCase));
+            if (sel < 0 && items.Count > 0) sel = 0;
+            if (sel >= 0) _artifactCombo.SelectedIndex = sel;
         }
         catch { }
     }
