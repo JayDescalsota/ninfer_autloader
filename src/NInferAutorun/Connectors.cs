@@ -274,39 +274,29 @@ public static class Connectors
         Write = (_, _, _, _) => "",
     };
 
-    // ---------- discovery: every model in the models folder ----------
+    // ---------- discovery: models available in the app's model table (DB) ----------
 
     /// <summary>
-    /// All .ninfer artifacts under <paramref name="ninferRoot"/>/models, mapped
-    /// through presets when known (display name, wire id, context), plus any
-    /// enabled model-table entries not already covered.
+    /// Models that are actually configured in the app (model table / DB), so
+    /// connectors don't advertise presets that aren't available. Enabled entries
+    /// come from the model table; context is enriched from a matching preset when known.
     /// </summary>
     public static List<ConnectorModel> Discover(string ninferRoot, IEnumerable<ModelEntry> storeModels)
     {
         var result = new List<ConnectorModel>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        try
-        {
-            // Presets first: several wire ids can share one artifact file.
-            var presets = Presets.All(ninferRoot);
-            foreach (var p in presets)
-            {
-                var wire = Presets.WireIdOf(p);
-                if (seen.Add(wire)) result.Add(new ConnectorModel(p.Name, wire, p.Context, "preset"));
-            }
-            var dir = Path.Combine(ninferRoot, "models");
-            if (Directory.Exists(dir))
-                foreach (var file in Directory.EnumerateFiles(dir, "*.ninfer").OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
-                {
-                    if (presets.Any(p => string.Equals(Path.GetFileName(p.ArtifactPath), Path.GetFileName(file), StringComparison.OrdinalIgnoreCase))) continue;
-                    var stem = Path.GetFileNameWithoutExtension(file);
-                    if (seen.Add(stem)) result.Add(new ConnectorModel(Humanize(stem), stem, 0, "models folder"));
-                }
-        }
-        catch { /* fall through to model table */ }
+        var presets = new List<RunnerDefinition>();
+        try { presets = Presets.All(ninferRoot); } catch { }
         foreach (var m in storeModels.Where(m => m.Enabled && !string.IsNullOrWhiteSpace(m.WireId)))
-            if (seen.Add(m.WireId))
-                result.Add(new ConnectorModel(string.IsNullOrWhiteSpace(m.Name) ? m.WireId : m.Name, m.WireId, 0, "model table"));
+        {
+            var wire = m.WireId.Trim();
+            if (!seen.Add(wire)) continue;
+            // Enrich with preset metadata (context/display) when this wire id matches a known preset.
+            var preset = presets.FirstOrDefault(p => string.Equals(Presets.WireIdOf(p), wire, StringComparison.OrdinalIgnoreCase));
+            var name = !string.IsNullOrWhiteSpace(m.Name) ? m.Name : (preset?.Name ?? wire);
+            var ctx = preset?.Context ?? 0;
+            result.Add(new ConnectorModel(name, wire, ctx, "model table"));
+        }
         return result;
     }
 

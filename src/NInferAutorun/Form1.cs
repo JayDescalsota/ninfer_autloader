@@ -1046,6 +1046,8 @@ public sealed class MainForm : Form
         top.Controls.Add(Lbl("IDE / app:", 90));
         _connCombo = Cbo(Connectors.All().Select(c => c.Name));
         _connCombo.Width = 260;
+        var oc = _connCombo.Items.IndexOf("OpenCode");
+        _connCombo.SelectedIndex = oc >= 0 ? oc : (_connCombo.Items.Count > 0 ? 0 : -1);
         top.Controls.Add(_connCombo);
         top.Controls.Add(Lbl("Config file:", 100));
         _connPathTxt = new TextBox { Width = 520, ReadOnly = true };
@@ -1070,7 +1072,7 @@ public sealed class MainForm : Form
         btnRow.Controls.Add(Btn("Copy config", (_, _) => { try { Clipboard.SetText(_connPreview.Text); _connResultLbl.Text = "Copied to clipboard."; } catch (Exception ex) { _connResultLbl.Text = $"Copy failed: {ex.Message}"; } }, 120));
         btnRow.Controls.Add(Btn("Open config file", (_, _) => OpenConnectorFile(), 140));
         btnRow.Controls.Add(Btn("Open folder", (_, _) => OpenConnectorFolder(), 110));
-        _connResultLbl = new Label { Text = "Models come from the models folder (presets mapped to wire ids). The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
+        _connResultLbl = new Label { Text = "Models come from your configured model table (enabled models only). The first checked model becomes the default.", AutoSize = true, Margin = new Padding(8, 6, 0, 0) };
         btnRow.Controls.Add(_connResultLbl);
         layout.Controls.Add(btnRow, 0, 3);
         layout.SetColumnSpan(btnRow, 2);
