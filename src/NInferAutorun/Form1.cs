@@ -1061,7 +1061,14 @@ public sealed class MainForm : Form
         layout.SetColumnSpan(_connInfoLbl, 2);
 
         _connModels = new CheckedListBox { Dock = DockStyle.Fill, CheckOnClick = true, IntegralHeight = false };
-        _connModels.ItemCheck += (_, _) => { if (!_rebuildingConn) RefreshConnectorPreview(); };
+        // ItemCheck fires before the checked state updates; defer so the preview
+        // reflects the new selection (otherwise the last-unchecked item "sticks").
+        _connModels.ItemCheck += (_, _) =>
+        {
+            if (_rebuildingConn) return;
+            if (IsHandleCreated) BeginInvoke((Action)RefreshConnectorPreview);
+            else RefreshConnectorPreview();
+        };
         layout.Controls.Add(_connModels, 0, 2);
 
         _connPreview = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, Font = new Font("Consolas", 9), WordWrap = false };
