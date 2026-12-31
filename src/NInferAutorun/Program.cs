@@ -22,7 +22,7 @@ internal static class Program
         // Headless: ensure NInfer is installed (downloads latest release if missing).
         if (args.Contains("--check-ninfer"))
         {
-            var ok = Task.Run(() => NinferSetup.EnsureInstalledAsync(store.Settings.NinferRoot, Console.WriteLine, repoUrl: store.Settings.NinferRepoUrl))
+            var ok = Task.Run(() => NinferSetup.EnsureInstalledAsync(store.Settings.NinferRoot, Console.WriteLine, repoUrl: NinferSetup.DefaultRepoUrl))
                 .GetAwaiter().GetResult();
             Console.WriteLine(ok ? "NInfer OK." : "NInfer NOT installed.");
             return ok ? 0 : 1;

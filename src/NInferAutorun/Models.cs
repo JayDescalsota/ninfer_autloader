@@ -11,7 +11,6 @@ public sealed class AppSettings
 
     public string NinferRoot { get; set; } = DefaultNinferRoot();
     public string SaveRunnersFolder { get; set; } = DefaultSaveRunnersFolder();
-    public string NinferRepoUrl { get; set; } = "https://github.com/ashalliants/ninfer-3090";
     public int ListenPort { get; set; } = 8081;
     public int InternalPort { get; set; } = 8082;
     public bool BindAllInterfaces { get; set; } = true;

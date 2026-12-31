@@ -207,7 +207,6 @@ Settings persist as JSON at:
 | --- | --- | --- |
 | `NinferRoot` | `<app folder>\ninfer` | Where NInfer lives: `ninfer-serve.exe`, `run.bat`, `models\`, profiles. Relative to the folder containing the exe by default. |
 | `SaveRunnersFolder` | `<app folder>\ninfer\autorun-runners` | Where generated `.bat` runners (and their shortcuts) are saved. Runner logs go to `<this folder>\..\autorun\`. |
-| `NinferRepoUrl` | `https://github.com/ashalliants/ninfer-3090` | GitHub repo used to fetch the latest Windows release. Edit owner/name to use a fork. |
 | `ListenPort` | `8081` | Port clients connect to. Restart the listener after changing. |
 | `InternalPort` | `8082` | Port NInfer itself runs on (loopback only, reached via the proxy). Restart the listener after changing. |
 | `BindAllInterfaces` | `true` | Bind `0.0.0.0` (LAN-reachable) vs `127.0.0.1` (this PC only). |
@@ -479,8 +478,9 @@ ninfer_autloader/
   variables before spawning runners so launch-environment state cannot silently alter
   a run.
 - **Auto-download.** First-run setup (and **Download NInfer**) fetches the latest
-  release zip from the configured GitHub repo over HTTPS and executes its binaries
-  thereafter. Review the repo (`NinferRepoUrl`) before pointing it at a fork.
+  release zip from the fixed GitHub repo over HTTPS and executes its binaries
+  thereafter. The download source is fixed in code
+  (`ashalliants/ninfer-3090`) and is not user-configurable.
 - **Firewall/UAC.** **Allow firewall** and the autostart task creation involve
   elevated prompts/scheduled tasks; both are explicit user actions.
 - `stop-ninfer-on-port.ps1` only terminates processes named `ninfer-serve.exe` whose

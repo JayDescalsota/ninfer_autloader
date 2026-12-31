@@ -18,7 +18,7 @@ public sealed class MainForm : Form
     private Label _loadedLabel = null!;
     private Button _listenerBtn = null!;
     private ComboBox _loadCombo = null!;
-    private TextBox _rootTxt = null!, _saveFolderTxt = null!, _repoTxt = null!;
+    private TextBox _rootTxt = null!, _saveFolderTxt = null!;
     private NumericUpDown _listenPortNum = null!, _internalPortNum = null!, _timeoutNum = null!, _cooldownNum = null!;
     private CheckBox _bindAllChk = null!, _notifyChk = null!, _trayChk = null!, _autostartChk = null!;
     private ComboBox _preloadCombo = null!;
@@ -629,7 +629,6 @@ public sealed class MainForm : Form
 
         _rootTxt = new TextBox();
         _saveFolderTxt = new TextBox();
-        _repoTxt = new TextBox();
         _listenPortNum = new NumericUpDown { Minimum = 1, Maximum = 65535 };
         _internalPortNum = new NumericUpDown { Minimum = 1, Maximum = 65535 };
         _timeoutNum = new NumericUpDown { Minimum = 10, Maximum = 1800 };
@@ -641,23 +640,21 @@ public sealed class MainForm : Form
         _preloadCombo = Cbo(Array.Empty<string>()); _preloadCombo.Items.Insert(0, "(none - lazy)"); _preloadCombo.SelectedIndex = 0;
 
         // ----- NInfer installation -----
-        var install = FormGroup("NInfer installation", 4, "Where NInfer is installed from, and where it goes.");
+        var install = FormGroup("NInfer installation", 3, "Where NInfer is installed from, and where it goes.");
         Row(install, 0, "NInfer root folder:", FolderRow(_rootTxt, (_, _) => PickFolder(_rootTxt),
             "Where NInfer lives: ninfer-serve.exe, run.bat, models and profiles. Checked on startup; a missing install is downloaded here."));
         Row(install, 1, "Save runners folder:", FolderRow(_saveFolderTxt, (_, _) => PickFolder(_saveFolderTxt),
             "Where generated .bat runners and their desktop shortcuts are saved. Defaults to <root>\\autorun-runners."));
-        Row(install, 2, "NInfer repo:", _repoTxt,
-            "GitHub repo used to fetch the latest Windows release. Edit the owner/name to use a fork.");
         var installBtns = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true };
         var downloadBtn = Btn("Download NInfer (latest release)", async (_, _) =>
         {
-            _ = await NinferSetup.EnsureInstalledAsync(_rootTxt.Text.Trim(), Log, force: true, repoUrl: _repoTxt.Text.Trim());
+            _ = await NinferSetup.EnsureInstalledAsync(_rootTxt.Text.Trim(), Log, force: true, repoUrl: NinferSetup.DefaultRepoUrl);
             RefreshStatus();
         }, 250);
         Tip(downloadBtn, "Re-download the latest release now. Overwrites binaries and scripts, but keeps your models, runners and profiles.");
         installBtns.Controls.Add(downloadBtn);
         installBtns.Controls.Add(new Label { Text = "Checked on startup — if ninfer-serve.exe / run.bat are missing, the latest Windows release is downloaded from the repo. Your models and runners folders are kept.", AutoSize = true, MaximumSize = new Size(560, 0), Margin = new Padding(8, 6, 0, 0) });
-        install.Controls.Add(installBtns, 0, 3);
+        install.Controls.Add(installBtns, 0, 2);
         install.SetColumnSpan(installBtns, 2);
 
         // ----- Proxy -----
@@ -809,7 +806,7 @@ public sealed class MainForm : Form
         // Install NInfer from GitHub if missing, then start the listener.
         _ = Task.Run(async () =>
         {
-            try { await NinferSetup.EnsureInstalledAsync(_store.Settings.NinferRoot, Log, repoUrl: _store.Settings.NinferRepoUrl); }
+            try { await NinferSetup.EnsureInstalledAsync(_store.Settings.NinferRoot, Log, repoUrl: NinferSetup.DefaultRepoUrl); }
             catch (Exception ex) { Log($"NInfer setup check failed: {ex.Message}"); }
             if (IsHandleCreated) BeginInvoke(StartListener);
         });
@@ -931,7 +928,6 @@ public sealed class MainForm : Form
         var s = _store.Settings;
         _rootTxt.Text = s.NinferRoot;
         _saveFolderTxt.Text = s.SaveRunnersFolder;
-        _repoTxt.Text = s.NinferRepoUrl;
         _listenPortNum.Value = s.ListenPort;
         _internalPortNum.Value = s.InternalPort;
         _timeoutNum.Value = s.LoadTimeoutSeconds;
@@ -960,7 +956,6 @@ public sealed class MainForm : Form
         var s = _store.Settings;
         s.NinferRoot = _rootTxt.Text.Trim();
         s.SaveRunnersFolder = _saveFolderTxt.Text.Trim();
-        s.NinferRepoUrl = _repoTxt.Text.Trim();
         s.ListenPort = (int)_listenPortNum.Value;
         s.InternalPort = (int)_internalPortNum.Value;
         s.LoadTimeoutSeconds = (int)_timeoutNum.Value;
